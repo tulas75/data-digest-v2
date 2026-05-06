@@ -107,6 +107,9 @@ def run_profile(spec: ProfileSpec, output_dir: Path) -> RunResults:
     _write_findings(output_dir, results)
 
     from digest.manifest import write_manifest
+    from digest.render.html import write_report
 
-    write_manifest(spec, results, source.fingerprint(), output_dir)
+    source_fingerprint = source.fingerprint()
+    write_manifest(spec, results, source_fingerprint, output_dir)
+    write_report(spec, results, source_fingerprint, output_dir, narrative=None)
     return results

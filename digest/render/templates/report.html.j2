@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ spec.name }}</title>
+<style>{{ inline_css }}</style>
+</head>
+<body>
+<header>
+<h1>{{ spec.name }}</h1>
+{% if spec.description %}<p class="description">{{ spec.description }}</p>{% endif %}
+<div class="meta">seed={{ spec.seed }} · source={{ source_fingerprint[:12] }} · spec={{ spec_hash[:12] }}</div>
+</header>
+{% if narrative_html %}
+<section class="narrative"><h2>Summary</h2>
+{{ narrative_html | safe }}
+</section>
+{% endif %}
+{% if metric_cards %}
+<section class="metrics">
+{% for card in metric_cards %}<div class="card"><div class="label">{{ card.label }}</div><div class="value">{{ card.value }}</div></div>
+{% endfor %}</section>
+{% endif %}
+{% for view in task_views %}
+<section class="task" id="task-{{ view.id }}">
+<h2>{{ view.id }} <small>({{ view.primitive }})</small></h2>
+{% if view.chart_b64 %}<img src="data:image/png;base64,{{ view.chart_b64 }}" alt="{{ view.id }}">{% endif %}
+{{ view.findings_html | safe }}
+</section>
+{% endfor %}
+<footer>data-digest-v2 v{{ version }}</footer>
+</body>
+</html>
