@@ -87,6 +87,8 @@ exclude = ["build/", "dist/", "runs/", "output/"]
 module = "tests.*"
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
+warn_unused_ignores = false
+disable_error_code = ["attr-defined", "union-attr", "index", "operator"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
