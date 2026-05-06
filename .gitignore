@@ -1,0 +1,51 @@
+# Byte-compiled / optimized
+__pycache__/
+*.py[codz]
+*$py.class
+*.so
+
+# Distribution / packaging
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+MANIFEST
+
+# Virtual envs
+.venv/
+venv/
+env/
+ENV/
+
+# uv / poetry / pdm
+.pdm-python
+.pdm-build/
+
+# Tests / coverage / type checkers
+.pytest_cache/
+.mypy_cache/
+.dmypy.json
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.hypothesis/
+
+# Environments / secrets
+.env
+.envrc
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Project: analysis output and run artifacts
+runs/
+output/
+*.html.snapshot.actual
+
+# Locally generated profiles (kept out of git unless force-added)
+profiles/local_*.yaml
