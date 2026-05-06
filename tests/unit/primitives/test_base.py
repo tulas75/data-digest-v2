@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pandas as pd
 import pytest
 from pydantic import BaseModel
@@ -23,8 +25,14 @@ def _run(df: pd.DataFrame, params: _Params, *, seed: int | None = None) -> Primi
 
 
 @pytest.fixture(autouse=True)
-def _clear_registry() -> None:
+def _isolated_registry() -> Iterator[None]:
+    saved = dict(_registry)
     _registry.clear()
+    try:
+        yield
+    finally:
+        _registry.clear()
+        _registry.update(saved)
 
 
 def test_register_and_get_round_trip() -> None:
