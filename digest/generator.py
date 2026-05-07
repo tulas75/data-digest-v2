@@ -1,0 +1,239 @@
+"""Profile generator — propose a runnable ProfileSpec from a dataset.
+
+`propose_profile(data_source, intent)` builds a compact dataset profile, asks
+the glue model to pick a small set of primitives + params, and returns a
+fully-validated `ProfileSpec`. AC-8 budget: ≤ 2 LLM calls (handled by
+`complete_structured`'s built-in retry) and ≤ 30 s wall time.
+
+The generated YAML is editable on disk; users review it before running
+`digest run`.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from digest.data_sources.base import DataSource
+from digest.data_sources.csv_source import CsvSource
+from digest.data_sources.parquet_source import ParquetSource
+from digest.data_sources.postgres_source import PostgresSource
+from digest.llm.client import GLUE_DEFAULT_MODEL, complete_structured
+from digest.spec import (
+    CsvSourceSpec,
+    DataSourceSpec,
+    NarrativeSpec,
+    ParquetSourceSpec,
+    PostgresSourceSpec,
+    ProfileSpec,
+    SubTaskSpec,
+)
+
+
+class GeneratorError(Exception):
+    """Raised when the LLM-generated profile fails ProfileSpec validation."""
+
+    def __init__(self, generated_payload: str, validation_error: str) -> None:
+        super().__init__(f"generated profile failed validation: {validation_error}")
+        self.generated_payload = generated_payload
+        self.validation_error = validation_error
+
+
+# ---------- intermediate LLM output schema ----------
+
+
+class _GeneratedSubTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    primitive: str
+    depends_on: list[str] = Field(default_factory=list)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class _GeneratedProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    description: str
+    sub_tasks: list[_GeneratedSubTask]
+
+
+# ---------- dataset profile ----------
+
+
+def _profile_dataset(df: pd.DataFrame) -> dict[str, Any]:
+    """Return a compact, LLM-friendly summary of the dataset."""
+    columns: list[dict[str, Any]] = []
+    for name in df.columns:
+        s = df[name]
+        col: dict[str, Any] = {
+            "name": str(name),
+            "dtype": str(s.dtype),
+            "n_missing": int(s.isna().sum()),
+            "n_unique": int(s.nunique(dropna=True)),
+        }
+        if pd.api.types.is_datetime64_any_dtype(s):
+            non_null = s.dropna()
+            if len(non_null):
+                col["min_ts"] = str(non_null.min())
+                col["max_ts"] = str(non_null.max())
+        elif pd.api.types.is_numeric_dtype(s):
+            non_null = s.dropna()
+            if len(non_null):
+                col["min"] = float(non_null.min())
+                col["max"] = float(non_null.max())
+                col["mean"] = float(non_null.mean())
+        else:
+            counts = s.dropna().astype(str).value_counts().head(3)
+            col["top_values"] = [
+                {"value": str(v), "count": int(c)} for v, c in counts.items()
+            ]
+        columns.append(col)
+    return {
+        "n_rows": len(df),
+        "n_columns": len(df.columns),
+        "columns": columns,
+    }
+
+
+# ---------- primitives description ----------
+
+
+_PRIMITIVES_TABLE = """\
+- prepare: clean rows. params: dropna (bool), drop_columns (list[str]), coerce_dtypes (dict[str, str]).
+- descriptive_stats: per-column summaries + histograms. params: columns (optional list[str]), quantiles (list[float]), top_k_categorical (int).
+- correlate: pairwise correlations + heatmap. params: method (pearson|spearman|kendall), columns (optional list[str]), min_abs (float in [0,1]).
+- compare_groups: statistical group comparison + boxplot. params: value_column (str), group_column (str), test (auto|t|anova|kruskal|mannwhitney), alpha (float).
+- segment_kmeans: KMeans clustering, adds cluster_id column. params: features (non-empty list[str]), k (int >= 2), scale (bool), random_state (int).
+- detect_outliers: IQR/zscore/IsolationForest, adds is_outlier column. params: column (str), method (iqr|zscore|isolation_forest), iqr_multiplier|zscore_threshold|contamination.
+- forecast_arima: explicit-order ARIMA + 95% CI plot. params: time_column (str), value_column (str), horizon (int > 0), freq (optional str), order (3-tuple of ints).
+- profile_groups: per-group means/std/median + Cohen's d. params: group_column (str), feature_columns (optional list[str])."""
+
+
+def _describe_primitives() -> str:
+    return _PRIMITIVES_TABLE
+
+
+# ---------- prompt building ----------
+
+
+_SYSTEM_PROMPT = (
+    "You design a data analysis profile by selecting primitives and their "
+    "parameters from a fixed library. Output ONLY the JSON object matching "
+    "the schema. No explanation, no markdown. Use lowercase snake_case task "
+    "ids. Each task's depends_on must reference an earlier task in the list. "
+    "Prefer 3-5 sub-tasks. Always start with a `prepare` task when the "
+    "dataset has missing values."
+)
+
+
+def _build_prompt(
+    dataset_profile: dict[str, Any], intent: str | None
+) -> tuple[str, str]:
+    intent_line = (
+        f"Intent: {intent}"
+        if intent
+        else "Intent: (none - pick a useful default analysis)"
+    )
+    user = (
+        f"{intent_line}\n\n"
+        f"Dataset:\n{json.dumps(dataset_profile, indent=2)}\n\n"
+        f"Available primitives:\n{_describe_primitives()}\n\n"
+        f"Build the profile now."
+    )
+    return _SYSTEM_PROMPT, user
+
+
+# ---------- DataSource → DataSourceSpec reverse map ----------
+
+
+def _source_to_spec(source: DataSource) -> DataSourceSpec:
+    if isinstance(source, CsvSource):
+        return CsvSourceSpec(type="csv", path=source.path)
+    if isinstance(source, ParquetSource):
+        return ParquetSourceSpec(type="parquet", path=source.path)
+    if isinstance(source, PostgresSource):
+        return PostgresSourceSpec(
+            type="postgres", dsn=source.dsn, query=source.query, params=source.params
+        )
+    raise ValueError(f"unsupported DataSource type: {type(source).__name__}")
+
+
+# ---------- main API ----------
+
+
+def _build_profile_spec(
+    generated: _GeneratedProfile,
+    data_source: DataSource,
+    name: str | None,
+) -> ProfileSpec:
+    sub_tasks = [
+        SubTaskSpec(
+            id=t.id,
+            primitive=t.primitive,
+            depends_on=list(t.depends_on),
+            params=dict(t.params),
+        )
+        for t in generated.sub_tasks
+    ]
+    return ProfileSpec(
+        name=name or generated.name,
+        description=generated.description,
+        data_source=_source_to_spec(data_source),
+        seed=42,
+        sub_tasks=sub_tasks,
+        narrative=NarrativeSpec(),
+    )
+
+
+def propose_profile(
+    data_source: DataSource,
+    *,
+    intent: str | None = None,
+    name: str | None = None,
+    glue_model: str | None = None,
+) -> ProfileSpec:
+    """Generate a runnable ProfileSpec for `data_source`.
+
+    Uses the glue model with `complete_structured`'s native single-retry
+    behavior, capping LLM calls at 2 per AC-8.
+    """
+    df = data_source.load()
+    dataset_profile = _profile_dataset(df)
+    system, user = _build_prompt(dataset_profile, intent)
+
+    generated = complete_structured(
+        system,
+        user,
+        _GeneratedProfile,
+        model=glue_model or GLUE_DEFAULT_MODEL,
+        max_tokens=1500,
+    )
+
+    try:
+        return _build_profile_spec(generated, data_source, name)
+    except ValidationError as e:
+        raise GeneratorError(
+            generated_payload=generated.model_dump_json(),
+            validation_error=str(e),
+        ) from e
+
+
+def generate_profile_yaml(
+    data_source: DataSource,
+    output_path: Path,
+    *,
+    intent: str | None = None,
+    name: str | None = None,
+) -> Path:
+    """Propose a profile and write it to `output_path` as YAML."""
+    spec = propose_profile(data_source, intent=intent, name=name)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(yaml.safe_dump(spec.model_dump(mode="json"), sort_keys=False))
+    return output_path
