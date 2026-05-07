@@ -348,3 +348,55 @@ data-digest-v2/
 > - Postgres support is in v1; standalone-export is deferred to Phase 8
 >
 > Follow the phased roadmap in this file. Use TDD per `CLAUDE.md`. Legacy repo at `~/Projects/data-digest-pipeline` is reference-only; do not port code, only patterns. Start at **Phase 0**: create `pyproject.toml`, set up the package skeleton, configure ruff/mypy/pytest, and `git init`.
+
+---
+
+## Post-v1 — what shipped after the original Phases 0-8
+
+The roadmap above describes the original v1 build (15 primitives, deterministic-by-design, hermetic-when-LLM-is-disabled). After v1 landed, a quality pass shipped on top to close the legacy `data-digest-pipeline` parity gap. The bullets below summarise what is already in `main` so the rest of this document reflects the *current* state, not just the original kickoff plan.
+
+- **Per-section narrative + executive summary.** `digest/llm/narrative.py` was rewritten to call the narrative model once per analytical task with a salient-numbers payload, plus one final executive synthesiser. Light `**bold**` markers are post-processed to `<strong>` while keeping the rest of the text escaped. `NarrativeResult` carries `executive: str` + `sections: dict[task_id, str]`.
+- **Per-primitive renderer registry** in `digest/render/partials.py` with four hooks per primitive: `render`, `cards`, `caption`, `chart_spec`. Significance/effect-size colour cues, KPI cards keyed off curated finding fields, chart figcaptions, light-markdown bolding all flow from there.
+- **Five new analytical primitives** (closing legacy parity): `keyword_themes` (deterministic theme extraction), `sentiment_classify` (LLM-glue per-row classifier; carries `findings.deterministic = False`), `composite_index` (weighted mean + NPS), `pairwise_compare` (Mann-Whitney/Welch + Bonferroni/Holm), `group_ranking` (top/bottom-N rollup with strengths/weaknesses). Plus `trend_detection` and `time_series_profile` were added during v1 for UR-7 completeness — **registry total: 15**.
+- **CSV `header_label_row`** field with `<abbr title="...">` tooltips for legacy survey CSVs (e.g. `q4` → "Quanto sei soddisfatto/a..."). The generator auto-detects label rows heuristically (≥30% of first non-null cells repeat the column name) and threads `header_label_row: 0` into the emitted spec. `read_csv(skiprows=...)` ensures pandas type inference is not polluted by the labels row.
+- **Modern legacy-styled HTML report.** Inter font from Google Fonts, KPI grid, card-based sections, accent-tinted exec summary + per-section narrative, dark/light theme toggle (saved to `localStorage`).
+- **Chart.js + chartjs-chart-matrix** replaced matplotlib PNGs entirely. Each renderer emits a Chart.js v4 config; the report embeds it as inline JSON next to a `<canvas>`. `digest/render/charts.py` is gone, matplotlib no longer pinned in `pyproject.toml`. Five primitives gained deterministic stride-subsampled raw-point findings (`forecast_arima.history`, `time_series_profile.series`, `trend_detection.points`, `detect_outliers.points`, `segment_kmeans.points`) so scatter/line shapes survive the move.
+- **Manifest `deterministic` flag** aggregates per-task `findings.deterministic` and surfaces a top-level `deterministic: bool` in `run_manifest.json`. False whenever any primitive (today: `sentiment_classify`) is in the spec.
+- **Generator hardening.** `_harden_prepare_params` forces `errors: coerce` + `dropna: true` whenever `coerce_dtypes` is non-empty (the LLM consistently forgets and casts crash on NaN). `_harden_numeric_features` drops non-numeric columns from `feature_columns` / `features` / `value_columns` / `columns` for primitives that require numeric inputs (`group_ranking`, `segment_kmeans`, `profile_groups`, `correlate`, `composite_index`). The CLI's `--source` override now merges path-only into the existing source block instead of clobbering it (so `header_label_row` and friends survive the swap).
+
+CI at this point: `ruff check . && mypy . && pytest tests/ -q --tb=short` runs clean across 79 source files with 313 tests passing (6 live-LLM tests gated behind `DIGEST_LIVE_LLM=1`).
+
+---
+
+## Phase 9 — Analytical primitive batch 2 (planned, not yet built)
+
+Six new primitives, each closing a clear gap on the analytical-question matrix. Every one is deterministic, byte-stable across reruns, and uses dependencies already pinned in `pyproject.toml` (pandas, scipy, statsmodels, scikit-learn).
+
+| # | Primitive | Theme | One-line | Closes question |
+|---|---|---|---|---|
+| 1 | `missingness_profile` | data quality | per-column missing rate + missingness correlation matrix | "is data clean? what's missing together?" |
+| 2 | `crosstab` | categorical | contingency + chi-square + Cramer's V (matrix heatmap chart) | "are these two categorical columns related?" |
+| 3 | `period_compare` | time-series | aggregate to D/W/M/Q/Y + delta vs prior period or YoY | "how does Q4 compare to Q3?" |
+| 4 | `change_point` | time-series | Pettitt break detection per group | "when did this metric shift?" |
+| 5 | `rfm_segment` | customer | Recency / Frequency / Monetary quintile scoring + segment labels | "who are my best / at-risk customers?" |
+| 6 | `regression` | multivariate | OLS / logistic with coefficients, std errors, p-values, R² | "which features explain the outcome?" |
+
+Each primitive will follow the established pipeline:
+
+- A `Findings` model with `extra="forbid"` + `frozen=True`, sub-models in alphabetical-stable field order so `model_dump_json()` is byte-identical across runs (AC-1).
+- A deterministic `run(df, params, *, seed)` returning a `PrimitiveOutput`.
+- A render partial in `digest/render/partials.py`: domain-aware table, KPI cards, chart caption, Chart.js spec — registered via the existing `register(PrimitiveRenderer(...))` factory.
+- A row in the generator's `_PRIMITIVES_TABLE` so `digest generate` knows the primitive exists; `regression` also gets a new entry in `_NUMERIC_FEATURE_PARAMS` so the existing safety net filters non-numeric features automatically.
+- Unit tests under `tests/unit/primitives/test_<primitive>.py` mirroring existing conventions, including the project's standard `hash(findings.model_dump_json())` determinism assertion (per `CLAUDE.md`).
+
+Recommended implementation order (ascending complexity, so each phase keeps the suite green):
+
+1. `missingness_profile` — pure pandas; validates the per-primitive pipeline.
+2. `crosstab` — leverages the chartjs-chart-matrix plugin already wired.
+3. `period_compare` — deterministic pandas time aggregation.
+4. `change_point` — Pettitt is a small numpy block; new vertical-line-overlay chart shape.
+5. `rfm_segment` — quintile scoring + scatter with size encoding.
+6. `regression` — most surface; piggybacks on the numeric-feature safety net.
+
+**Deferred for a later batch:** `seasonal_decompose` (STL trend/seasonal/residual), `frequency_table` (Pareto + cumulative; partially overlaps `descriptive_stats`), `benford_law`, `distribution_fit`, `duplicate_rows`, `cohort_retention` (large, deserves its own event-stream-shaped batch).
+
