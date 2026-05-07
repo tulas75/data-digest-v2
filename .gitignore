@@ -48,4 +48,4 @@ output/
 *.html.snapshot.actual
 
 # Locally generated profiles (kept out of git unless force-added)
-profiles/local_*.yaml
+profiles/
