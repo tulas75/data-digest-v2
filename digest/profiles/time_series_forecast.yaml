@@ -1,0 +1,19 @@
+name: time_series_forecast
+description: >-
+  ARIMA(1,1,1) forecast with a 95% confidence band. EDIT `time_column`
+  and `value_column` to match your data, then run with
+  `digest run time_series_forecast --source <PATH>`.
+data_source:
+  type: csv
+  path: data.csv
+seed: 42
+sub_tasks:
+  - id: forecast
+    primitive: forecast_arima
+    params:
+      time_column: date           # EDIT: your timestamp column
+      value_column: value         # EDIT: your numeric target column
+      horizon: 14
+      order: [1, 1, 1]
+narrative:
+  enabled: false

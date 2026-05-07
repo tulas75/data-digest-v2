@@ -1,0 +1,22 @@
+name: correlation_drivers
+description: >-
+  Surfaces the strongest pairwise correlations in a numeric dataset.
+  Filters out pairs with |r| below 0.1. Runs as-is on any CSV via
+  `digest run correlation_drivers --source <PATH>`.
+data_source:
+  type: csv
+  path: data.csv
+seed: 42
+sub_tasks:
+  - id: prep
+    primitive: prepare
+    params:
+      dropna: true
+  - id: corr
+    primitive: correlate
+    depends_on: [prep]
+    params:
+      method: pearson
+      min_abs: 0.1
+narrative:
+  enabled: false

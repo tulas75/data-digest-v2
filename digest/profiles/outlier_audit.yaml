@@ -1,0 +1,23 @@
+name: outlier_audit
+description: >-
+  IQR-based outlier detection on a single numeric column. EDIT `column`
+  below to your target, then run with
+  `digest run outlier_audit --source <PATH>`.
+data_source:
+  type: csv
+  path: data.csv
+seed: 42
+sub_tasks:
+  - id: prep
+    primitive: prepare
+    params:
+      dropna: true
+  - id: outliers
+    primitive: detect_outliers
+    depends_on: [prep]
+    params:
+      column: value             # EDIT: your numeric column
+      method: iqr
+      iqr_multiplier: 1.5
+narrative:
+  enabled: false

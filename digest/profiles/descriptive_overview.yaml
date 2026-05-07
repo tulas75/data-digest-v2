@@ -1,0 +1,22 @@
+name: descriptive_overview
+description: >-
+  Generic dataset overview. Drops nulls, computes per-column summary stats,
+  and pairwise correlations among numeric columns. Runs as-is on any CSV
+  via `digest run descriptive_overview --source <PATH>`.
+data_source:
+  type: csv
+  path: data.csv
+seed: 42
+sub_tasks:
+  - id: prep
+    primitive: prepare
+    params:
+      dropna: true
+  - id: stats
+    primitive: descriptive_stats
+    depends_on: [prep]
+  - id: corr
+    primitive: correlate
+    depends_on: [prep]
+narrative:
+  enabled: false

@@ -66,6 +66,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["B011"]  # allow `assert False` in tests
+"digest/cli.py" = ["B008"]  # Typer requires `typer.Option(...)` calls in defaults
 
 [tool.ruff.format]
 quote-style = "double"

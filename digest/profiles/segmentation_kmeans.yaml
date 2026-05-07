@@ -1,0 +1,28 @@
+name: segmentation_kmeans
+description: >-
+  KMeans clustering followed by per-cluster profiling. EDIT `features`
+  below to list the numeric columns to cluster on, then run with
+  `digest run segmentation_kmeans --source <PATH>`.
+data_source:
+  type: csv
+  path: data.csv
+seed: 42
+sub_tasks:
+  - id: prep
+    primitive: prepare
+    params:
+      dropna: true
+  - id: segment
+    primitive: segment_kmeans
+    depends_on: [prep]
+    params:
+      features: [feature_a, feature_b]  # EDIT: replace with your numeric columns
+      k: 4
+      scale: true
+  - id: profile
+    primitive: profile_groups
+    depends_on: [segment]
+    params:
+      group_column: cluster_id
+narrative:
+  enabled: false
