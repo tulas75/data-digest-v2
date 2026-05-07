@@ -153,22 +153,29 @@ Two CSV-side conveniences worth knowing:
 - **`header_label_row`** — for legacy survey CSVs whose first data row holds question text (e.g. `q4` → "Quanto sei soddisfatto/a della pertinenza dell'argomento…"), set `data_source.header_label_row: 0` and the loader extracts those labels and surfaces them as `<abbr title="…">q4</abbr>` tooltips throughout the report. The label row is never exposed to primitives as data.
 - **Per-task `depends_on: [clean_data]`** — chains the cleaned DataFrame through downstream tasks instead of re-reading the raw source.
 
-## LLM setup (only required for narrative + sentiment_classify)
+## LLM setup (only required for narrative + sentiment_classify + digest generate)
 
-The pipeline supports two LLM roles, both routed through LiteLLM:
+The pipeline supports three LLM roles, all routed through LiteLLM. Configure them via a `.env` file at the repo root — copy `.env.example` and edit:
 
-- **Glue** (parameter-fill, classify, sentiment) — small local model, default `Qwen3.5-9B-Q4_K_M.gguf` served by llama.cpp on `http://localhost:8080/v1`.
-- **Narrative** — `deepseek/deepseek-chat` via DeepSeek's hosted API. Per-section + one executive summary call.
+```bash
+cp .env.example .env
+$EDITOR .env
+```
 
-Required environment variables:
+The client loads `.env` automatically at import time. Real shell environment variables take precedence over the file.
 
-| Variable | Purpose | Default |
+| Variable | Role | Default |
 |---|---|---|
-| `DEEPSEEK_API_KEY` | DeepSeek API key for narrative model | — |
-| `OPENAI_API_BASE` | Base URL for the local OpenAI-compatible server | `http://localhost:8080/v1` |
-| `OPENAI_API_KEY` | Placeholder key for llama.cpp (any value works) | `sk-no-key` |
+| `OPENAI_API_BASE` | Base URL of your OpenAI-compatible server (llama.cpp, vLLM, LM Studio, Ollama, ...) | `http://localhost:8080/v1` |
+| `OPENAI_API_KEY` | Placeholder for local servers; real key for hosted gateways | `sk-no-key` |
+| `NARRATIVE_DEFAULT_MODEL` | Per-section + executive summary calls | `openai/Qwen3.5-9B-Q4_K_M.gguf` |
+| `GLUE_DEFAULT_MODEL` | Structured glue calls (e.g. `sentiment_classify` per-row classification) | `openai/Qwen3.5-9B-Q4_K_M.gguf` |
+| `GENERATOR_MODEL` | `digest generate` profile proposer (one structured call) | falls back to `GLUE_DEFAULT_MODEL` |
+| `DEEPSEEK_API_KEY` | Required only when a model id points at DeepSeek's hosted API | — |
 
-Start the local glue server (example):
+LiteLLM model id conventions: the `openai/` prefix routes through `OPENAI_API_BASE`; any other prefix (e.g. `deepseek/deepseek-chat`) hits the corresponding hosted API and uses that provider's API key.
+
+Start the local server (example with llama.cpp):
 
 ```bash
 llama-server -m Qwen3.5-9B-Q4_K_M.gguf --port 8080 --host 0.0.0.0 -c 8192

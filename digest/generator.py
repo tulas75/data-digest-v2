@@ -23,7 +23,7 @@ from digest.data_sources.base import DataSource
 from digest.data_sources.csv_source import CsvSource
 from digest.data_sources.parquet_source import ParquetSource
 from digest.data_sources.postgres_source import PostgresSource
-from digest.llm.client import GLUE_DEFAULT_MODEL, complete_structured
+from digest.llm.client import GENERATOR_DEFAULT_MODEL, complete_structured
 from digest.spec import (
     CsvSourceSpec,
     DataSourceSpec,
@@ -364,7 +364,7 @@ def propose_profile(
         system,
         user,
         _GeneratedProfile,
-        model=glue_model or GLUE_DEFAULT_MODEL,
+        model=glue_model or GENERATOR_DEFAULT_MODEL,
         max_tokens=1500,
     )
 

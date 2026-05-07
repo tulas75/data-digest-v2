@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -157,3 +159,79 @@ def test_complete_structured_retries_on_pydantic_validation_error() -> None:
         out = complete_structured("sys", "user", _Schema)
     assert out.label == "ok"
     assert comp.call_count == 2
+
+
+# ---------- .env loader + role-default models ----------
+
+
+def test_load_dotenv_does_not_override_existing_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Existing process env wins over .env unless override=True."""
+    from digest.llm.client import _load_dotenv
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dotenv = repo_root / ".env"
+    pre_existed = dotenv.exists()
+    original = dotenv.read_text(encoding="utf-8") if pre_existed else None
+    dotenv.write_text("DIGEST_DOTENV_PRECEDENCE_TEST=from-dotenv\n")
+    monkeypatch.setenv("DIGEST_DOTENV_PRECEDENCE_TEST", "from-shell")
+    try:
+        _load_dotenv()
+        assert os.environ["DIGEST_DOTENV_PRECEDENCE_TEST"] == "from-shell"
+        _load_dotenv(override=True)
+        assert os.environ["DIGEST_DOTENV_PRECEDENCE_TEST"] == "from-dotenv"
+    finally:
+        if original is not None:
+            dotenv.write_text(original)
+        else:
+            dotenv.unlink()
+
+
+def test_load_dotenv_returns_path_when_file_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loader returns the resolved Path on hit, None on miss."""
+    from digest.llm.client import _load_dotenv
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dotenv = repo_root / ".env"
+    pre_existed = dotenv.exists()
+    original = dotenv.read_text(encoding="utf-8") if pre_existed else None
+    dotenv.write_text("DIGEST_DOTENV_RETURN_TEST=ok\n")
+    try:
+        result = _load_dotenv()
+        assert result is not None
+        assert result.name == ".env"
+    finally:
+        if original is not None:
+            dotenv.write_text(original)
+        else:
+            dotenv.unlink()
+        os.environ.pop("DIGEST_DOTENV_RETURN_TEST", None)
+
+
+def test_role_defaults_split_narrative_glue_generator() -> None:
+    """The three role-default symbols exist and carry valid LiteLLM model
+    ids (provider-prefixed). Each role can be aimed at a different model
+    via its own env var without affecting the others."""
+    from digest.llm.client import (
+        GENERATOR_DEFAULT_MODEL,
+        GLUE_DEFAULT_MODEL,
+        NARRATIVE_DEFAULT_MODEL,
+    )
+
+    for value in (NARRATIVE_DEFAULT_MODEL, GLUE_DEFAULT_MODEL, GENERATOR_DEFAULT_MODEL):
+        assert isinstance(value, str)
+        assert value.strip()
+        assert "/" in value  # provider-prefix convention
+
+
+def test_generator_uses_generator_default_model() -> None:
+    """Wiring check: digest.generator imports GENERATOR_DEFAULT_MODEL,
+    not GLUE_DEFAULT_MODEL, so a GENERATOR_MODEL env var actually
+    routes the generator's call independently."""
+    import digest.generator as gen
+
+    assert hasattr(gen, "GENERATOR_DEFAULT_MODEL")
+    assert not hasattr(gen, "GLUE_DEFAULT_MODEL")

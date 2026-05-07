@@ -7,24 +7,88 @@ Two entrypoints:
   generation. On validation failure we retry once with a corrective hint and
   raise `LLMValidationError` if the second attempt also fails.
 
-Defaults match `ROADMAP.md`'s locked decisions: narrative goes to
-`deepseek/deepseek-chat`, glue goes to a local llama.cpp server identified
-by `openai/Qwen3.5-9B-Q4_K_M.gguf` at `http://localhost:8080/v1`.
+Configuration is environment-driven, with a `.env` file at the repo root
+auto-loaded at import time. Five knobs:
+
+- ``OPENAI_API_BASE``: URL of the OpenAI-compatible server (llama.cpp, vLLM,
+  LM Studio, Ollama, ...). Defaults to ``http://localhost:8080/v1``.
+- ``OPENAI_API_KEY``: placeholder for the local server. Defaults to ``sk-no-key``.
+- ``NARRATIVE_DEFAULT_MODEL``: default model for the narrative role
+  (executive summary + per-section paragraphs).
+- ``GLUE_DEFAULT_MODEL``: default model for structured glue calls used by
+  primitives like ``sentiment_classify``.
+- ``GENERATOR_MODEL``: default model for ``digest generate`` (the profile
+  proposer). Separate from ``GLUE_DEFAULT_MODEL`` because the generator
+  often benefits from a stronger model than per-row classification glue.
+
+LiteLLM model id conventions still apply: the ``openai/`` prefix routes the
+call through ``OPENAI_API_BASE``; ``deepseek/deepseek-chat`` hits DeepSeek's
+hosted API and requires ``DEEPSEEK_API_KEY`` in the environment.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 import litellm
 import tiktoken
 from pydantic import BaseModel, ValidationError
 
-#NARRATIVE_DEFAULT_MODEL = "deepseek/deepseek-chat"
-NARRATIVE_DEFAULT_MODEL = "openai/Qwen3.5-9B-Q4_K_M.gguf"
-GLUE_DEFAULT_MODEL = "openai/Qwen3.5-9B-Q4_K_M.gguf"
+
+def _load_dotenv(*, override: bool = False) -> Path | None:
+    """Lightweight `.env` loader. Walks up from this file looking for a
+    `.env` at a project root, parses ``KEY=VALUE`` lines, and populates
+    ``os.environ``. Real environment variables take precedence by default
+    (set ``override=True`` to flip that). No external dependency.
+    """
+    here = Path(__file__).resolve()
+    candidate: Path | None = None
+    for parent in here.parents:
+        path = parent / ".env"
+        if path.exists():
+            candidate = path
+            break
+    if candidate is None:
+        return None
+    try:
+        text = candidate.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        # Strip a single matching pair of surrounding quotes.
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        if not key:
+            continue
+        if override or key not in os.environ:
+            os.environ[key] = value
+    return candidate
+
+
+_load_dotenv()
+
+
+def _env_or(name: str, default: str) -> str:
+    value = os.getenv(name)
+    return value if value else default
+
+
+_LOCAL_DEFAULT_MODEL = "openai/Qwen3.5-9B-Q4_K_M.gguf"
+
+NARRATIVE_DEFAULT_MODEL = _env_or("NARRATIVE_DEFAULT_MODEL", _LOCAL_DEFAULT_MODEL)
+GLUE_DEFAULT_MODEL = _env_or("GLUE_DEFAULT_MODEL", _LOCAL_DEFAULT_MODEL)
+GENERATOR_DEFAULT_MODEL = _env_or("GENERATOR_MODEL", GLUE_DEFAULT_MODEL)
 
 _TOKENIZER = tiktoken.encoding_for_model("gpt-4")
 
