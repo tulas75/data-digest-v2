@@ -94,3 +94,67 @@ def test_prepare_does_not_mutate_input() -> None:
     snapshot = df.copy()
     run(df, PrepareParams(dropna=True, drop_columns=["b"]))
     pd.testing.assert_frame_equal(df, snapshot)
+
+
+# ---------- errors=coerce ----------
+
+
+def test_prepare_errors_raise_propagates_bad_values() -> None:
+    df = pd.DataFrame({"a": ["1", "2", "header text"]})
+    with pytest.raises(ValueError):
+        run(df, PrepareParams(coerce_dtypes={"a": "int64"}))
+
+
+def test_prepare_errors_coerce_replaces_bad_values_with_na() -> None:
+    df = pd.DataFrame({"a": ["1", "2", "not a number", "4"]})
+    out = run(
+        df,
+        PrepareParams(
+            coerce_dtypes={"a": "int64"},
+            errors="coerce",
+        ),
+    )
+    assert out.dataframe is not None
+    # nullable Int64 keeps NaN-equivalent for unparseable rows
+    assert str(out.dataframe["a"].dtype) == "Int64"
+    assert out.dataframe["a"].isna().sum() == 1
+
+
+def test_prepare_errors_coerce_with_dropna_drops_unparseable_rows() -> None:
+    df = pd.DataFrame({"a": ["1", "2", "header", "4"], "b": [10, 20, 30, 40]})
+    out = run(
+        df,
+        PrepareParams(
+            coerce_dtypes={"a": "int64"},
+            errors="coerce",
+            dropna=True,
+            dropna_subset=["a"],
+        ),
+    )
+    assert out.dataframe is not None
+    assert len(out.dataframe) == 3
+    assert out.findings.rows_dropped_na == 1
+
+
+def test_prepare_errors_coerce_handles_datetime() -> None:
+    df = pd.DataFrame({"d": ["2024-01-01", "not a date", "2024-01-03"]})
+    out = run(
+        df,
+        PrepareParams(
+            coerce_dtypes={"d": "datetime64[ns]"},
+            errors="coerce",
+        ),
+    )
+    assert out.dataframe is not None
+    assert out.dataframe["d"].isna().sum() == 1
+
+
+def test_prepare_errors_coerce_handles_float() -> None:
+    df = pd.DataFrame({"x": ["1.5", "bad", "3.5"]})
+    out = run(
+        df,
+        PrepareParams(coerce_dtypes={"x": "float64"}, errors="coerce"),
+    )
+    assert out.dataframe is not None
+    assert str(out.dataframe["x"].dtype) == "float64"
+    assert out.dataframe["x"].isna().sum() == 1

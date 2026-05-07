@@ -22,6 +22,10 @@ sub_tasks:
   - id: prep
     primitive: prepare
     params:
+      # `errors: coerce` turns unparseable cells (e.g. the question-text
+      # row legacy ships alongside real data) into NaN, then `dropna`
+      # removes those rows.
+      errors: coerce
       dropna: true
       dropna_subset:
         - q4

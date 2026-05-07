@@ -2,15 +2,23 @@
 
 Operations apply in a fixed order so results are deterministic regardless
 of param dict ordering: drop columns → coerce dtypes → dropna.
+
+Set `errors: coerce` to convert unparseable values to NaN/NaT instead of
+raising — useful for survey CSVs that ship a question-text row alongside
+real data. Pair with `dropna: true` to drop those rows.
 """
 
 from __future__ import annotations
+
+from typing import Literal
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from digest.findings import Findings
 from digest.primitives.base import Primitive, PrimitiveOutput, register
+
+CoerceErrors = Literal["raise", "coerce"]
 
 
 class PrepareParams(BaseModel):
@@ -20,6 +28,7 @@ class PrepareParams(BaseModel):
     dropna_subset: list[str] | None = None
     drop_columns: list[str] = Field(default_factory=list)
     coerce_dtypes: dict[str, str] = Field(default_factory=dict)
+    errors: CoerceErrors = "raise"
 
 
 class PrepareFindings(Findings):
@@ -36,6 +45,28 @@ def _validate_columns_exist(df: pd.DataFrame, cols: list[str], context: str) -> 
     missing = [c for c in cols if c not in df.columns]
     if missing:
         raise ValueError(f"prepare: {context} columns missing from dataframe: {missing}")
+
+
+def _coerce_column(s: pd.Series, dtype: str, errors: CoerceErrors) -> pd.Series:
+    """Coerce a column to `dtype`. With `errors=coerce`, unparseable values
+    become NaN/NaT instead of raising. Integer targets become nullable Int64
+    so NaN can survive until `dropna` cleans them up.
+    """
+    if errors == "raise":
+        return s.astype(dtype)  # type: ignore[call-overload,no-any-return]
+    if dtype.startswith(("datetime", "M8")):
+        # ISO8601 covers the common case (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS, etc.)
+        # without the per-row dateutil fallback warning. Falls back to mixed
+        # parsing if the column doesn't conform.
+        try:
+            return pd.to_datetime(s, errors="coerce", format="ISO8601")
+        except ValueError:
+            return pd.to_datetime(s, errors="coerce", format="mixed")
+    if dtype.startswith(("int", "Int")):
+        return pd.to_numeric(s, errors="coerce").astype("Int64")
+    if dtype.startswith(("float", "Float")):
+        return pd.to_numeric(s, errors="coerce").astype(dtype)  # type: ignore[call-overload,no-any-return]
+    return s.astype(dtype)  # type: ignore[call-overload,no-any-return]
 
 
 def run(
@@ -56,7 +87,7 @@ def run(
     out = df.drop(columns=list(params.drop_columns))
 
     for col, dtype in params.coerce_dtypes.items():
-        out[col] = out[col].astype(dtype)  # type: ignore[call-overload]
+        out[col] = _coerce_column(out[col], dtype, params.errors)
 
     rows_dropped_na = 0
     if params.dropna:
