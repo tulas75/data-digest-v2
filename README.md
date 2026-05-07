@@ -48,38 +48,87 @@ If you'd rather not activate the venv (e.g. CI), every command also works as `uv
 
 ## CLI
 
-`digest run` accepts either a shipped-profile name (e.g. `descriptive_overview`) or a path to a YAML file.
+Four commands ship in `digest`. Run `digest <command> --help` for the live signature.
+
+### `digest list`
+
+Lists the shipped profile templates with one-line descriptions. No flags.
 
 ```bash
-# Run a shipped profile against a CSV. No LLM at all.
-digest run descriptive_overview --source data.csv --no-narrative
-
-# Run with the narrative call enabled (requires DEEPSEEK_API_KEY).
-DEEPSEEK_API_KEY=sk-... digest run segmentation_kmeans \
-    --source data.csv --with-narrative
-
-# Run a custom profile YAML.
-digest run path/to/my_profile.yaml --source data.csv
-
-# Direct an output to a specific directory (default: runs/<UTC-timestamp>/).
-digest run descriptive_overview --source data.csv --out runs/today
-
-# Generate a runnable profile from a dataset (uses the glue LLM).
-digest generate --source customers.csv \
-    --intent "find which segments drive revenue"
-
-# List shipped profile templates.
 digest list
+```
 
-# Print the package version.
+### `digest version`
+
+Prints the installed package version.
+
+```bash
 digest version
 ```
 
-Outputs land under `runs/<UTC-timestamp>/` (or `--out`):
+### `digest run PROFILE`
+
+Run a profile end-to-end: findings, charts, narrative (optional), HTML report, and manifest. `PROFILE` is either a shipped-profile name (e.g. `descriptive_overview`) or a path to a YAML file.
+
+| Flag | Type | Purpose | Default |
+|---|---|---|---|
+| `--source` / `-s` | path | Override the profile's `data_source` with this CSV/Parquet file. | use the path inside the YAML |
+| `--out` / `-o` | path | Output directory for findings, manifest, and report. | `runs/<UTC-timestamp>/` |
+| `--no-narrative` | bool | Force `narrative.enabled = false`. Zero LLM calls if no other primitive (`sentiment_classify`) is in the spec. | — |
+| `--with-narrative` | bool | Force `narrative.enabled = true` regardless of the YAML setting. | — |
+
+```bash
+# Shipped profile, no LLM at all.
+digest run descriptive_overview --source data.csv --no-narrative
+
+# With the executive summary + per-section narratives (requires DEEPSEEK_API_KEY).
+DEEPSEEK_API_KEY=sk-... digest run segmentation_kmeans \
+    --source data.csv --with-narrative
+
+# Custom profile YAML, custom output directory.
+digest run path/to/my_profile.yaml --source data.csv --out runs/today
+```
+
+Outputs that land under `runs/<UTC-timestamp>/` (or `--out`):
 
 - `findings/<task_id>.json` — typed Pydantic findings, byte-stable across reruns.
 - `report.html` — self-contained HTML report. Charts are interactive Chart.js v4 instances initialised from inline `<script type="application/json">` blocks; click legends to toggle datasets, hover for tooltips. Top-right button toggles light/dark theme (saved to `localStorage`).
 - `run_manifest.json` — spec hash, source hash, package versions, per-task and combined findings hashes, and a top-level `deterministic` flag (false when any primitive carries `findings.deterministic = False`, e.g. `sentiment_classify`).
+
+### `digest generate`
+
+Propose a runnable profile YAML from a dataset using the glue LLM. The output is **always meant to be reviewed and edited** before you run it — the generator can't know your domain quirks (label rows, non-standard column types, weight schemes, theme dictionaries for `keyword_themes`, etc.).
+
+| Flag | Type | Purpose | Default |
+|---|---|---|---|
+| `--source` / `-s` | path | CSV or Parquet file to profile. **Required.** | — |
+| `--intent` | text | Free-text hint about what you want from the analysis. | — |
+| `--out` / `-o` | path | Where to write the generated YAML. | `profile.yaml` |
+| `--name` | text | Override the generated profile's `name` field. | inferred |
+
+#### Workflow: generate → edit → run
+
+```bash
+# 1. Profile the dataset and propose a spec.
+digest generate \
+    --source ~/Projects/data-digest-pipeline/csv/feedback.csv \
+    --intent "training satisfaction by group; rating summaries; q11 group comparison" \
+    --name training_satisfaction_v2 \
+    --out runs/generated_training_satisfaction.yaml
+
+# 2. Open the YAML in your editor and tighten anything the LLM missed:
+#    * add header_label_row: 0 if your CSV has a question-text label row
+#    * wire depends_on: [clean_data] on downstream tasks so they see the cleaned frame
+#    * add keyword_themes / sentiment_classify tasks for free-text columns
+#    * add composite_index / pairwise_compare / group_ranking if you want NPS,
+#      post-hoc tests, or top/bottom-N rollups
+#    * flip narrative.enabled: true to get an executive summary
+
+# 3. Run it.
+DEEPSEEK_API_KEY=sk-... digest run runs/generated_training_satisfaction.yaml
+```
+
+The generator stays inside AC-8: at most two glue calls (one structured proposal, one optional retry on validation failure), under 30 s wall time. It uses the locally-served Qwen3.5-9B by default — no DeepSeek key required for this step. See [`runs/generated_training_satisfaction.yaml`](runs/generated_training_satisfaction.yaml) for a full edited example with all 9 sub-task patterns.
 
 ## Primitives (15)
 
