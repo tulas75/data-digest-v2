@@ -100,19 +100,25 @@ def test_report_contains_expected_structural_elements(tmp_path: Path) -> None:
     for prim in ("prepare", "descriptive_stats", "correlate"):
         assert prim in html
 
-    # at least one base64 PNG chart embedded (stats and corr produce charts)
-    assert html.count("data:image/png;base64,") >= 2
+    # No matplotlib base64 PNGs: charts moved to Chart.js.
+    assert "data:image/png;base64," not in html
 
 
-def test_report_has_no_scripts_or_external_urls(tmp_path: Path) -> None:
+def test_report_only_allowlisted_external_assets(tmp_path: Path) -> None:
+    """The report loads Inter, Chart.js and the matrix plugin from a CDN,
+    plus inline theme-toggle and chart-bootstrap scripts. Nothing else."""
     spec = load_profile_spec(_setup(tmp_path))
     out = tmp_path / "run"
     run_profile(spec, out)
     html = (out / "report.html").read_text(encoding="utf-8")
 
-    assert "<script" not in html
+    assert "fonts.googleapis.com" in html
+    assert "cdn.jsdelivr.net/npm/chart.js" in html
+    assert "cdn.jsdelivr.net/npm/chartjs-chart-matrix" in html
+    assert html.count("https://") == 3
     assert "http://" not in html
-    assert "https://" not in html
+    assert html.count("<script>") == 2
+    assert html.count("<script src=") == 2
 
 
 def test_report_omits_summary_section_when_no_narrative(tmp_path: Path) -> None:

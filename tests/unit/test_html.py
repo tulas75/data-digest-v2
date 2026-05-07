@@ -200,29 +200,76 @@ def test_render_report_contains_profile_name(tmp_path: Path) -> None:
     assert "for renderer tests" in html
 
 
-def test_render_report_includes_chart_data_uri(tmp_path: Path) -> None:
+def test_render_report_emits_no_base64_chart_images(tmp_path: Path) -> None:
+    """Charts moved from base64 PNGs to Chart.js. No PNG data URIs should
+    appear anywhere in the rendered report."""
     spec, results, fp = _real_run(tmp_path)
     html = render_report(spec, results, source_fingerprint=fp)
-    assert "data:image/png;base64," in html
+    assert "data:image/png;base64," not in html
 
 
-def test_render_report_no_script_tags_or_external_urls(tmp_path: Path) -> None:
+def test_render_report_only_allowlisted_external_assets(tmp_path: Path) -> None:
+    """The report loads Inter from Google Fonts and Chart.js (+ matrix
+    plugin) from a CDN, plus inline theme-toggle and chart-bootstrap
+    scripts. No other external URLs or scripts should sneak in."""
     spec, results, fp = _real_run(tmp_path)
     html = render_report(spec, results, source_fingerprint=fp)
-    assert "<script" not in html
+    assert "fonts.googleapis.com" in html
+    assert "cdn.jsdelivr.net/npm/chart.js" in html
+    assert "cdn.jsdelivr.net/npm/chartjs-chart-matrix" in html
+    # Three external URLs total: Inter + chart.js + matrix plugin.
+    assert html.count("https://") == 3
     assert "http://" not in html
-    assert "https://" not in html
+    # Two inline <script> blocks: theme toggle + chart bootstrap.
+    assert html.count("<script>") == 2
+    # The two CDN tags use src=, that's fine. Make sure no other remote
+    # scripts sneak in beyond chart.js and the matrix plugin.
+    assert html.count("<script src=") == 2
 
 
 def test_render_report_narrative_section_appears_when_provided(tmp_path: Path) -> None:
+    from digest.llm.narrative import NarrativeResult
+
     spec, results, fp = _real_run(tmp_path)
     html_a = render_report(spec, results, source_fingerprint=fp, narrative=None)
     html_b = render_report(
-        spec, results, source_fingerprint=fp, narrative="Hello world."
+        spec,
+        results,
+        source_fingerprint=fp,
+        narrative=NarrativeResult(executive="Hello world.", sections={}),
     )
-    assert "Summary" not in html_a
-    assert "Summary" in html_b
+    assert "Executive summary" not in html_a
+    assert "Executive summary" in html_b
     assert "Hello world." in html_b
+
+
+def test_render_report_renders_section_narratives(tmp_path: Path) -> None:
+    from digest.llm.narrative import NarrativeResult
+
+    spec, results, fp = _real_run(tmp_path)
+    first_task_id = next(iter(results))
+    html = render_report(
+        spec,
+        results,
+        source_fingerprint=fp,
+        narrative=NarrativeResult(
+            executive="Top-level overview.",
+            sections={first_task_id: "Specific section paragraph."},
+        ),
+    )
+    assert "Top-level overview." in html
+    assert "Specific section paragraph." in html
+    assert "section-narrative" in html
+
+
+def test_narrative_renders_bold_markers_as_strong() -> None:
+    from digest.render.html import _narrative_to_paragraphs
+
+    html = _narrative_to_paragraphs("The mean was **42** today.")
+    assert "<strong>42</strong>" in html
+    # Ensure the rest of the text is escaped — no raw HTML leaked through.
+    assert "&lt;" not in html  # nothing extra escaped here
+    assert "<script>" not in html
 
 
 def test_render_report_is_byte_stable(tmp_path: Path) -> None:
@@ -240,3 +287,153 @@ def test_write_report_creates_file(tmp_path: Path) -> None:
     assert path == out / "report.html"
     assert path.exists()
     assert path.read_text().startswith("<!DOCTYPE html>")
+
+
+# ---------- Phase B: per-primitive partials, significance highlighting ----------
+
+
+class _CompareF(Findings):
+    value_column: str
+    group_column: str
+    test_used: str
+    statistic: float
+    p_value: float
+    significant: bool
+    alpha: float
+    groups: list[dict[str, object]]
+
+
+def test_compare_groups_partial_marks_significance() -> None:
+    """compare_groups partial highlights p-values and significance with sig classes."""
+    f = _CompareF(
+        primitive="compare_groups",
+        value_column="score",
+        group_column="region",
+        test_used="kruskal",
+        statistic=12.5,
+        p_value=0.002,
+        significant=True,
+        alpha=0.05,
+        groups=[
+            {"name": "EU", "n": 20, "mean": 11.5, "std": 1.0, "median": 11.0},
+            {"name": "US", "n": 20, "mean": 13.5, "std": 1.0, "median": 13.0},
+        ],
+    )
+    html = _findings_to_html(f.model_dump(mode="json"))
+    assert "sig-pos" in html  # significant flag highlighted
+    assert "kruskal" in html
+    # Highest-mean group gets the sig-pos row hint, lowest gets sig-neg.
+    assert "<tr class=\"sig-pos\">" in html or 'class="sig-pos"' in html
+
+
+def test_compare_groups_cards_carry_significance_class() -> None:
+    f = _CompareF(
+        primitive="compare_groups",
+        value_column="score",
+        group_column="region",
+        test_used="kruskal",
+        statistic=12.5,
+        p_value=0.002,
+        significant=True,
+        alpha=0.05,
+        groups=[{"name": "EU", "n": 20, "mean": 11.5, "std": 1.0, "median": 11.0}],
+    )
+    results: RunResults = OrderedDict()
+    results["compare"] = _output(f)
+    cards = _metric_cards(results)
+    p_card = next(c for c in cards if "p" in c["label"])
+    assert "sig-pos" in p_card["cls"]
+
+
+def test_descriptive_partial_highlights_missing_response_rate() -> None:
+    """A column with n_missing > 0 gets the sig-warn class."""
+    findings = {
+        "primitive": "descriptive_stats",
+        "numeric": {
+            "q4": {"count": 90, "n_missing": 10, "mean": 3.2, "std": 0.5, "min": 1, "max": 4},
+        },
+        "categorical": {},
+    }
+    html = _findings_to_html(findings)
+    assert "sig-warn" in html
+
+
+def test_correlate_partial_highlights_strong_pairs() -> None:
+    findings = {
+        "primitive": "correlate",
+        "method": "pearson",
+        "pairs": [
+            {"col_a": "a", "col_b": "b", "r": 0.85, "n": 100},
+            {"col_a": "a", "col_b": "c", "r": 0.05, "n": 100},
+        ],
+    }
+    html = _findings_to_html(findings)
+    assert "sig-pos" in html  # |r| >= 0.5 highlighted
+    assert "muted" in html  # weak pair muted
+
+
+def test_render_report_includes_chart_caption(tmp_path: Path) -> None:
+    """A primitive whose renderer emits a chart_spec should produce a
+    <figcaption> + <canvas> + matching JSON data block."""
+    from digest.orchestrator import run_profile
+
+    csv = tmp_path / "data.csv"
+    csv.write_text("a,b\n1,2\n3,4\n5,6\n7,9\n11,15\n")
+    spec = ProfileSpec.model_validate(
+        {
+            "name": "caption-test",
+            "data_source": {"type": "csv", "path": str(csv)},
+            "sub_tasks": [{"id": "corr", "primitive": "correlate"}],
+        }
+    )
+    results = run_profile(spec, tmp_path / "run_caption")
+    html = render_report(spec, results, source_fingerprint="abcdef0123456789")
+    assert "<figcaption>" in html
+    assert '<canvas id="chart-corr"' in html
+    assert '<script type="application/json" id="data-corr">' in html
+
+
+def test_render_report_dark_theme_css_rule_not_html_escaped(tmp_path: Path) -> None:
+    """Regression: Jinja2 autoescape was mangling the CSS attribute selector
+    `[data-theme="dark"]` into `[data-theme=&#34;dark&#34;]`, which the
+    browser silently dropped, breaking the dark-mode toggle. The inline CSS
+    must reach the rendered page verbatim."""
+    spec, results, fp = _real_run(tmp_path)
+    html = render_report(spec, results, source_fingerprint=fp)
+    assert '[data-theme="dark"]' in html
+    assert "[data-theme=&#34;dark&#34;]" not in html
+    assert "[data-theme=&quot;dark&quot;]" not in html
+
+
+def test_render_report_renders_column_labels_as_abbr_tooltip(tmp_path: Path) -> None:
+    """When the data source provides column labels, the renderer shows them
+    as ``<abbr title="...">`` annotations so hovering surfaces the question
+    text legacy CSVs encode as a label row."""
+    spec, results, fp = _real_run(tmp_path)
+    html = render_report(
+        spec,
+        results,
+        source_fingerprint=fp,
+        column_labels={"a": "Total revenue (EUR)", "b": "Active users"},
+    )
+    # Either column 'a' or 'b' should appear inside an abbr tag with the label
+    # as its title attribute.
+    assert 'title="Total revenue (EUR)">a</abbr>' in html or (
+        'title="Active users">b</abbr>' in html
+    )
+
+
+def test_render_report_recommendations_section_renders_when_provided(
+    tmp_path: Path,
+) -> None:
+    spec, results, fp = _real_run(tmp_path)
+    html_no = render_report(spec, results, source_fingerprint=fp, recommendations=None)
+    html_yes = render_report(
+        spec,
+        results,
+        source_fingerprint=fp,
+        recommendations=["Investigate group X.", "Re-run after cleanup."],
+    )
+    assert "Recommendations" not in html_no
+    assert "Recommendations" in html_yes
+    assert "Investigate group X." in html_yes

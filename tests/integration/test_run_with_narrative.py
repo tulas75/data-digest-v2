@@ -54,9 +54,10 @@ def test_narrative_enabled_calls_llm_and_renders_text(tmp_path: Path) -> None:
             "Average score is 10.\n\nNo missing values after prep."
         )
         run_profile(spec, out)
-    assert comp.call_count == 1
+    # 1 narratable task (descriptive_stats) → 1 section + 1 executive = 2 calls.
+    assert comp.call_count == 2
     html = (out / "report.html").read_text(encoding="utf-8")
-    assert ">Summary<" in html
+    assert ">Executive summary<" in html
     assert "Average score is 10." in html
     assert "No missing values after prep." in html
 
@@ -68,4 +69,4 @@ def test_narrative_disabled_makes_no_llm_call(tmp_path: Path) -> None:
         run_profile(spec, out)
     assert comp.call_count == 0
     html = (out / "report.html").read_text(encoding="utf-8")
-    assert ">Summary<" not in html
+    assert ">Executive summary<" not in html

@@ -1,33 +1,65 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{{ spec.name }}</title>
-<style>{{ inline_css }}</style>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+{{ chartjs_script_tags | safe }}
+<style>{{ inline_css | safe }}</style>
 </head>
 <body>
+<button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle dark mode" title="Toggle dark mode">
+<span id="theme-icon">&#9789;</span>
+</button>
+<div class="container">
 <header>
+<div class="header-left">
 <h1>{{ spec.name }}</h1>
-{% if spec.description %}<p class="description">{{ spec.description }}</p>{% endif %}
-<div class="meta">seed={{ spec.seed }} · source={{ source_fingerprint[:12] }} · spec={{ spec_hash[:12] }}</div>
+<div class="meta">seed={{ spec.seed }} &middot; source={{ source_fingerprint[:12] }} &middot; spec={{ spec_hash[:12] }}</div>
+{% if spec.description %}<div class="description">{{ spec.description }}</div>{% endif %}
+</div>
 </header>
 {% if narrative_html %}
-<section class="narrative"><h2>Summary</h2>
+<section class="exec-summary">
+<h2 style="font-size:0.85rem;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:0.5rem;">Executive summary</h2>
 {{ narrative_html | safe }}
 </section>
 {% endif %}
 {% if metric_cards %}
-<section class="metrics">
-{% for card in metric_cards %}<div class="card"><div class="label">{{ card.label }}</div><div class="value">{{ card.value }}</div></div>
-{% endfor %}</section>
+<div class="kpi-grid">
+{% for card in metric_cards %}<div class="kpi-card {{ card.cls }}"><div class="kpi-value">{{ card.value | safe }}</div><div class="kpi-label">{{ card.label | safe }}</div></div>
+{% endfor %}</div>
 {% endif %}
+<main>
 {% for view in task_views %}
-<section class="task" id="task-{{ view.id }}">
-<h2>{{ view.id }} <small>({{ view.primitive }})</small></h2>
-{% if view.chart_b64 %}<img src="data:image/png;base64,{{ view.chart_b64 }}" alt="{{ view.id }}">{% endif %}
+<div class="card task" id="task-{{ view.id }}">
+<div class="card-title"><span>{{ view.id }}</span><small>{{ view.primitive }}</small></div>
+<div class="card-content">
+{% if view.narrative_html %}<div class="section-narrative">{{ view.narrative_html | safe }}</div>{% endif %}
+{% if view.chart_json %}<figure class="chart">
+<div class="chart-wrap"><canvas id="chart-{{ view.id }}" aria-label="{{ view.caption }}" role="img"></canvas></div>
+<script type="application/json" id="data-{{ view.id }}">{{ view.chart_json | safe }}</script>
+{% if view.caption %}<figcaption>{{ view.caption }}</figcaption>{% endif %}
+</figure>{% endif %}
 {{ view.findings_html | safe }}
-</section>
+</div>
+</div>
 {% endfor %}
+{% if recommendations %}
+<div class="card recommendations">
+<div class="card-title"><span>Recommendations</span></div>
+<div class="card-content">
+<ol class="recs-list">
+{% for r in recommendations %}<li><span class="rec-number">{{ loop.index }}</span><span>{{ r }}</span></li>
+{% endfor %}</ol>
+</div>
+</div>
+{% endif %}
+</main>
 <footer>data-digest-v2 v{{ version }}</footer>
+</div>
+<script>{{ theme_toggle_js | safe }}</script>
+<script>{{ chart_bootstrap_js | safe }}</script>
 </body>
 </html>

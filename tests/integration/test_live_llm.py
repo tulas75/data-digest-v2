@@ -26,7 +26,12 @@ from digest.data_sources.csv_source import CsvSource
 from digest.generator import propose_profile
 from digest.llm.client import complete_structured
 from digest.llm.glue import classify
-from digest.llm.narrative import _build_prompt, render_narrative
+from digest.llm.narrative import render_narrative
+from digest.llm.narrative_sections import (
+    _format_executive_user_prompt,
+    _format_salient_user_prompt,
+    salient_for_primitive,
+)
 from digest.orchestrator import run_profile
 from digest.spec import ProfileSpec, load_profile_spec
 
@@ -95,23 +100,38 @@ def _real_results(tmp_path: Path) -> tuple[ProfileSpec, Any]:
 
 def test_live_narrative_returns_paragraphs(tmp_path: Path) -> None:
     spec, results = _real_results(tmp_path)
-    text = render_narrative(spec, results)
-    print(f"\n--- narrative ---\n{text}\n--- end ---")
-    assert text.strip()
-    # plain text — no markdown headings or bullets
-    assert "##" not in text
-    assert "* " not in text
+    out = render_narrative(spec, results)
+    print(f"\n--- executive ---\n{out.executive}\n--- end ---")
+    for tid, text in out.sections.items():
+        print(f"\n--- section[{tid}] ---\n{text}\n--- end ---")
+    assert out.executive.strip()
+    assert out.sections, "expected at least one per-section narrative"
+    # No headings or bullet lists; light bold (**...**) is allowed.
+    assert "##" not in out.executive
+    assert "* " not in out.executive
 
 
 def test_live_narrative_prompt_within_budget(tmp_path: Path) -> None:
-    """AC-3: prompt under 1.5K tokens for a typical 3-task profile."""
+    """AC-3: every prompt < 1.5K tokens (per-section + executive)."""
     from digest.llm.client import count_tokens
 
     spec, results = _real_results(tmp_path)
-    system, user = _build_prompt(spec, results)
-    in_tokens = count_tokens(system) + count_tokens(user)
-    print(f"\n[narrative prompt] system+user tokens: {in_tokens}")
-    assert in_tokens < 1500
+    section_paragraphs: dict[str, str] = {}
+    for tid, output in results.items():
+        primitive = output.findings.primitive
+        salient = salient_for_primitive(primitive, output.findings.model_dump(mode="json"))
+        if salient is None:
+            continue
+        user = _format_salient_user_prompt(tid, primitive, salient)
+        tokens = count_tokens(user)
+        print(f"[section/{tid}] user tokens: {tokens}")
+        assert tokens < 1500
+        section_paragraphs[tid] = "stub paragraph for budget test"
+
+    exec_user = _format_executive_user_prompt(spec.name, spec.description, section_paragraphs)
+    exec_tokens = count_tokens(exec_user)
+    print(f"[executive] user tokens: {exec_tokens}")
+    assert exec_tokens < 1500
 
 
 # ---------- live full pipeline ----------
