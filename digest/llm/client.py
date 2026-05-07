@@ -22,7 +22,8 @@ import litellm
 import tiktoken
 from pydantic import BaseModel, ValidationError
 
-NARRATIVE_DEFAULT_MODEL = "deepseek/deepseek-chat"
+#NARRATIVE_DEFAULT_MODEL = "deepseek/deepseek-chat"
+NARRATIVE_DEFAULT_MODEL = "openai/Qwen3.5-9B-Q4_K_M.gguf"
 GLUE_DEFAULT_MODEL = "openai/Qwen3.5-9B-Q4_K_M.gguf"
 
 _TOKENIZER = tiktoken.encoding_for_model("gpt-4")
