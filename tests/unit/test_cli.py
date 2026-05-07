@@ -235,3 +235,44 @@ def test_cli_generate_passes_intent(tmp_path: Path) -> None:
     msgs = comp.call_args.kwargs["messages"]
     user_text = next(m["content"] for m in msgs if m["role"] == "user")
     assert "find outliers" in user_text
+
+
+def test_cli_run_source_override_preserves_header_label_row(tmp_path: Path) -> None:
+    """Regression: `--source` used to clobber the entire data_source block,
+    silently dropping header_label_row. The first data row of a survey CSV
+    then leaked into pandas type inference and broke every numeric task.
+    Override now merges into the same-type block."""
+    src = tmp_path / "survey.csv"
+    src.write_text(
+        "id,score\n"
+        "id,Quanto sei soddisfatto/a?\n"
+        + "\n".join(f"00{i},{(i % 4) + 1}" for i in range(20))
+        + "\n"
+    )
+    profile_yaml = tmp_path / "profile.yaml"
+    profile_yaml.write_text(
+        "name: x\n"
+        "data_source:\n  type: csv\n  path: /nonexistent/placeholder.csv\n"
+        "  header_label_row: 0\n"
+        "sub_tasks:\n  - id: s\n    primitive: descriptive_stats\n"
+    )
+    out = tmp_path / "out"
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            str(profile_yaml),
+            "--source",
+            str(src),
+            "--no-narrative",
+            "--out",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+    findings = (out / "findings" / "s.json").read_text()
+    # If header_label_row had been dropped, score would be `object` dtype and
+    # the numeric block in descriptive_stats would be empty.
+    import json as _j
+    f = _j.loads(findings)
+    assert "score" in f["numeric"]

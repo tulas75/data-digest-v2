@@ -35,15 +35,29 @@ def _load_spec_dict(path: Path) -> dict[str, Any]:
 
 
 def _apply_source_override(data: dict[str, Any], source: Path) -> None:
+    """Swap the data_source path while preserving same-type options.
+
+    When the override matches the spec's existing source type (e.g. CSV
+    overriding CSV), keep extras like ``header_label_row`` so they don't
+    silently disappear and turn a numeric column into strings at load.
+    A type switch (CSV -> Parquet) replaces the block wholesale.
+    """
     ext = source.suffix.lower()
     if ext == ".csv":
-        data["data_source"] = {"type": "csv", "path": str(source)}
+        new_type = "csv"
     elif ext == ".parquet":
-        data["data_source"] = {"type": "parquet", "path": str(source)}
+        new_type = "parquet"
     else:
         raise typer.BadParameter(
             f"unsupported --source extension {ext!r}; expected .csv or .parquet"
         )
+    existing = data.get("data_source")
+    if isinstance(existing, dict) and existing.get("type") == new_type:
+        merged = dict(existing)
+        merged["path"] = str(source)
+        data["data_source"] = merged
+    else:
+        data["data_source"] = {"type": new_type, "path": str(source)}
 
 
 def _apply_narrative_override(

@@ -117,6 +117,25 @@ def test_csv_source_column_labels_extracted_from_label_row(tmp_path: Path) -> No
     assert labels["q5"] == "Adeguatezza materiali?"
 
 
+def test_csv_source_header_label_row_preserves_numeric_dtypes(
+    tmp_path: Path,
+) -> None:
+    """Regression: the label row used to be dropped after `read_csv`, so
+    pandas' type inference saw its strings and demoted numeric columns to
+    object dtype. Numeric primitives downstream then crashed on dtype
+    mismatch. Skipping the row at read time keeps inference clean."""
+    csv_path = tmp_path / "feedback.csv"
+    csv_path.write_text(
+        "id,score\n"
+        "id,Quanto sei soddisfatto/a?\n"
+        + "\n".join(f"00{i},{i + 1}" for i in range(20))
+        + "\n"
+    )
+    df = CsvSource(path=csv_path, header_label_row=0).load()
+    assert pd.api.types.is_numeric_dtype(df["score"])
+    assert df["score"].iloc[0] == 1
+
+
 def test_csv_source_column_labels_empty_without_label_row(tmp_path: Path) -> None:
     csv_path = tmp_path / "feedback.csv"
     csv_path.write_text("id,q4\n001,4\n002,3\n")

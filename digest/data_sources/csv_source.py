@@ -24,10 +24,15 @@ class CsvSource(DataSource):
     header_label_row: int | None = None
 
     def load(self) -> pd.DataFrame:
-        df = pd.read_csv(self.path)
-        if self.header_label_row is not None and 0 <= self.header_label_row < len(df):
-            df = df.drop(df.index[self.header_label_row]).reset_index(drop=True)
-        return df
+        if self.header_label_row is None:
+            return pd.read_csv(self.path)
+        # Skip the label row at read time so pandas' type inference is not
+        # polluted by its strings - otherwise numeric columns whose label
+        # row holds question text get inferred as object/str dtype, and
+        # downstream primitives that need numeric inputs fail on cast.
+        # `skiprows` is in file-line space (0 = the column-header line),
+        # so the label row at DataFrame index N maps to file line N + 1.
+        return pd.read_csv(self.path, skiprows=[self.header_label_row + 1])
 
     def fingerprint(self) -> str:
         h = hashlib.sha256()

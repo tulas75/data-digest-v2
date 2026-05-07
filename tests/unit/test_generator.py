@@ -112,7 +112,7 @@ def test_profile_dataset_counts_missing() -> None:
 # ---------- _describe_primitives ----------
 
 
-def test_describe_primitives_lists_all_eight() -> None:
+def test_describe_primitives_lists_all_15() -> None:
     text = _describe_primitives()
     for name in (
         "prepare",
@@ -123,8 +123,25 @@ def test_describe_primitives_lists_all_eight() -> None:
         "detect_outliers",
         "forecast_arima",
         "profile_groups",
+        "trend_detection",
+        "time_series_profile",
+        "composite_index",
+        "pairwise_compare",
+        "group_ranking",
+        "keyword_themes",
+        "sentiment_classify",
     ):
         assert name in text
+
+
+def test_describe_primitives_warns_about_coerce_dtypes_pairing() -> None:
+    """The prompt should tell the LLM to pair `coerce_dtypes` with
+    `errors: coerce` and `dropna: true`. Without that, casts on
+    NaN-containing columns crash at run time."""
+    text = _describe_primitives()
+    assert "coerce_dtypes" in text
+    assert 'errors: "coerce"' in text or "errors: \"coerce\"" in text
+    assert "dropna: true" in text or "dropna_subset" in text
 
 
 # ---------- _build_prompt ----------
@@ -236,3 +253,174 @@ def test_generate_profile_yaml_round_trips(tmp_path: Path) -> None:
     assert out.exists()
     spec = load_profile_spec(out)
     assert spec.name == "generated_overview"
+
+
+# ---------- prepare safety net ----------
+
+
+def _generated_with_int_coercion() -> str:
+    """LLM output that asks for int coercion but forgets `errors: coerce`
+    and `dropna_subset`. Without the safety net this crashes at run time
+    when the column has NaN."""
+    return json.dumps(
+        {
+            "name": "g",
+            "description": "d",
+            "sub_tasks": [
+                {
+                    "id": "prep",
+                    "primitive": "prepare",
+                    "depends_on": [],
+                    "params": {
+                        "dropna": False,
+                        "drop_columns": [],
+                        "coerce_dtypes": {"year_creation": "int64"},
+                    },
+                }
+            ],
+        }
+    )
+
+
+def test_propose_profile_hardens_prepare_against_nan_int_cast(tmp_path: Path) -> None:
+    """The generator post-processes prepare params: when coerce_dtypes is
+    non-empty and `errors`/`dropna_subset` aren't set, force the safe
+    defaults so the spec actually runs."""
+    src = _csv_source(tmp_path)
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(_generated_with_int_coercion())
+        spec = propose_profile(src)
+    prep = next(t for t in spec.sub_tasks if t.id == "prep")
+    assert prep.params["errors"] == "coerce"
+    assert prep.params["dropna"] is True
+    assert prep.params["dropna_subset"] == ["year_creation"]
+
+
+def test_propose_profile_safety_net_overrides_explicit_dropna_false(
+    tmp_path: Path,
+) -> None:
+    """Even when the LLM explicitly says dropna=False, the safety net
+    flips it because keeping NaN rows alongside an int cast would crash.
+    Users wanting strict behaviour should edit the generated YAML."""
+    payload = json.dumps(
+        {
+            "name": "g",
+            "description": "d",
+            "sub_tasks": [
+                {
+                    "id": "prep",
+                    "primitive": "prepare",
+                    "depends_on": [],
+                    "params": {
+                        "dropna": False,
+                        "drop_columns": [],
+                        "coerce_dtypes": {"a": "int64"},
+                        "errors": "raise",
+                    },
+                }
+            ],
+        }
+    )
+    src = _csv_source(tmp_path)
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(payload)
+        spec = propose_profile(src)
+    prep = next(t for t in spec.sub_tasks if t.id == "prep")
+    assert prep.params["errors"] == "coerce"
+    assert prep.params["dropna"] is True
+
+
+def test_propose_profile_skips_safety_net_when_no_coercion(tmp_path: Path) -> None:
+    """No coerce_dtypes means no auto-set; otherwise the generator would
+    inject `dropna: true` even when the user wanted the raw frame."""
+    src = _csv_source(tmp_path)
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(_valid_generated_payload())
+        spec = propose_profile(src)
+    prep = next(t for t in spec.sub_tasks if t.id == "prep")
+    # Original payload sets dropna=True but no coerce_dtypes; nothing to add.
+    assert prep.params.get("errors") is None or prep.params.get("errors") == "raise"
+
+
+# ---------- label row detection ----------
+
+
+def _csv_with_label_row(tmp_path: Path) -> CsvSource:
+    csv = tmp_path / "feedback.csv"
+    csv.write_text(
+        "id,q4,q5\n"
+        "id,Quanto sei soddisfatto/a?,Adeguatezza materiali?\n"
+        + "\n".join(f"00{i},{(i % 4) + 1},{(i % 4) + 1}" for i in range(20))
+        + "\n"
+    )
+    return CsvSource(path=csv)
+
+
+def test_propose_profile_auto_detects_csv_label_row(tmp_path: Path) -> None:
+    """Legacy survey CSVs ship a question-text row in row 0. The generator
+    should detect it and set `header_label_row: 0` on the data source so
+    the row never reaches primitives as data and its labels surface as
+    tooltips."""
+    from digest.spec import CsvSourceSpec
+
+    src = _csv_with_label_row(tmp_path)
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(_valid_generated_payload())
+        spec = propose_profile(src)
+    assert isinstance(spec.data_source, CsvSourceSpec)
+    assert spec.data_source.header_label_row == 0
+
+
+def test_propose_profile_filters_non_numeric_features(tmp_path: Path) -> None:
+    """The LLM sometimes picks a categorical column for a primitive that
+    requires numeric features (group_ranking, segment_kmeans, etc.). The
+    generator filters those out using the dataset profile so the spec
+    actually runs."""
+    payload = json.dumps(
+        {
+            "name": "g",
+            "description": "d",
+            "sub_tasks": [
+                {
+                    "id": "rank",
+                    "primitive": "group_ranking",
+                    "depends_on": [],
+                    "params": {
+                        "value_column": "value",
+                        "group_column": "region",
+                        "feature_columns": ["score", "region"],  # region is categorical
+                    },
+                },
+                {
+                    "id": "kmeans",
+                    "primitive": "segment_kmeans",
+                    "depends_on": [],
+                    "params": {
+                        "features": ["score", "region"],
+                        "k": 2,
+                    },
+                },
+            ],
+        }
+    )
+    src = _csv_source(tmp_path)
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(payload)
+        spec = propose_profile(src)
+    rank = next(t for t in spec.sub_tasks if t.id == "rank")
+    kmeans = next(t for t in spec.sub_tasks if t.id == "kmeans")
+    assert rank.params["feature_columns"] == ["score"]
+    assert kmeans.params["features"] == ["score"]
+
+
+def test_propose_profile_does_not_invent_label_row_for_clean_csv(
+    tmp_path: Path,
+) -> None:
+    src = _csv_source(tmp_path)
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(_valid_generated_payload())
+        spec = propose_profile(src)
+    from digest.spec import CsvSourceSpec
+
+    assert isinstance(spec.data_source, CsvSourceSpec)
+    assert spec.data_source.header_label_row is None
