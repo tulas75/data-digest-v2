@@ -11,10 +11,11 @@ import pytest
 
 from digest.data_sources.csv_source import CsvSource
 from digest.generator import (
-    GeneratorError,
+    _KNOWN_PRIMITIVES,
     _build_prompt,
     _describe_primitives,
     _profile_dataset,
+    _synthesize_column_roles,
     generate_profile_yaml,
     propose_profile,
 )
@@ -144,6 +145,47 @@ def test_describe_primitives_warns_about_coerce_dtypes_pairing() -> None:
     assert "dropna: true" in text or "dropna_subset" in text
 
 
+def test_describe_primitives_uses_use_when_pattern() -> None:
+    """Every primitive row should explain WHEN to pick it ('use ...' phrase).
+    Small models pick wrong primitives without this hint."""
+    text = _describe_primitives()
+    for line in text.splitlines():
+        if not line.startswith("- "):
+            continue
+        # The pattern is 'use <when|after|...> ...' so any 'use ' near the
+        # start counts. Allow case-insensitive match.
+        assert " use " in line.lower(), f"missing 'use' guidance in: {line[:120]}"
+
+
+def test_describe_primitives_carries_example_params_per_entry() -> None:
+    """Every primitive entry should be followed by a `params example:` line
+    showing the expected JSON shape - small models reliably copy from
+    seen examples."""
+    text = _describe_primitives()
+    primitive_lines = [line for line in text.splitlines() if line.startswith("- ")]
+    example_lines = [line for line in text.splitlines() if "params example:" in line]
+    assert len(example_lines) == len(primitive_lines), (
+        f"expected one 'params example:' per primitive; got "
+        f"{len(example_lines)} examples for {len(primitive_lines)} primitives"
+    )
+
+
+def test_known_primitives_literal_matches_registry() -> None:
+    """Drift guard: the Literal in `_GeneratedSubTask.primitive` must match
+    the set of registered primitives. Adding a new primitive without
+    updating the schema would silently let the LLM propose it but fail
+    schema validation."""
+    from digest.primitives.base import _import_all, all_primitives
+
+    _import_all()
+    registry_names = set(all_primitives().keys())
+    literal_names = set(_KNOWN_PRIMITIVES)
+    assert literal_names == registry_names, (
+        f"Literal/registry drift. Only in Literal: {literal_names - registry_names}. "
+        f"Only in registry: {registry_names - literal_names}."
+    )
+
+
 # ---------- _build_prompt ----------
 
 
@@ -171,6 +213,78 @@ def test_build_prompt_under_token_budget(tmp_path: Path) -> None:
     # AC-3: each prompt ≤ 1500 tokens
     assert count_tokens(system) < 1500
     assert count_tokens(user) < 1500
+
+
+def test_build_prompt_includes_column_roles_block(tmp_path: Path) -> None:
+    """The role guide is the LLM's primary 'which column for which param'
+    hint. It must appear in every user prompt and contain at least the
+    headers."""
+    src = _csv_source(tmp_path)
+    profile = _profile_dataset(src.load())
+    _, user = _build_prompt(profile, intent="anything")
+    assert "Column roles" in user
+    assert "Numeric" in user
+    assert "Datetime" in user
+
+
+def test_few_shot_examples_present_in_system_prompt(tmp_path: Path) -> None:
+    """Few-shot examples are baked into the system prompt so the LLM
+    sees concrete shape before it picks primitives."""
+    src = _csv_source(tmp_path)
+    profile = _profile_dataset(src.load())
+    system, _ = _build_prompt(profile, intent=None)
+    assert "Example A" in system
+    assert "Example B" in system
+    # The examples should reference real primitives.
+    assert "compare_groups" in system
+    assert "forecast_arima" in system
+
+
+# ---------- _synthesize_column_roles ----------
+
+
+def test_synthesize_column_roles_classifies_known_shapes() -> None:
+    """Hand-crafted profile with one column per role: each lands in the
+    matching bucket."""
+    profile = {
+        "n_rows": 100,
+        "n_columns": 6,
+        "columns": [
+            {"name": "score", "dtype": "int64", "n_unique": 5, "n_missing": 0,
+             "min": 1.0, "max": 5.0, "mean": 3.0},
+            {"name": "amount", "dtype": "float64", "n_unique": 87, "n_missing": 0,
+             "min": 0.0, "max": 1000.0, "mean": 500.0},
+            {"name": "region", "dtype": "object", "n_unique": 6, "n_missing": 0,
+             "top_values": [{"value": "EU", "count": 30}]},
+            {"name": "created_at", "dtype": "datetime64[ns]", "n_unique": 95,
+             "n_missing": 0, "min_ts": "2024-01-01", "max_ts": "2024-12-31"},
+            {"name": "comments", "dtype": "object", "n_unique": 96, "n_missing": 0,
+             "top_values": [
+                 {"value": "great course but session too long", "count": 1},
+                 {"value": "really useful for our team", "count": 1},
+             ]},
+            {"name": "user_id", "dtype": "object", "n_unique": 100, "n_missing": 0,
+             "top_values": [{"value": "u-0001", "count": 1}]},
+        ],
+    }
+    text = _synthesize_column_roles(profile)
+    # Numeric columns visible.
+    assert "score" in text
+    assert "amount" in text
+    # Categorical columns get a level count.
+    assert "region (6 levels)" in text
+    # Datetime gets a range hint.
+    assert "created_at" in text and "2024-01-01" in text
+    # Free-text column lands in the text bucket (high cardinality + long values).
+    assert "comments" in text
+    # ID-like column lands in the skip bucket.
+    assert "user_id" in text
+
+
+def test_synthesize_column_roles_handles_empty_profile() -> None:
+    text = _synthesize_column_roles({"n_rows": 0, "n_columns": 0, "columns": []})
+    assert "Column roles" in text
+    assert "(none in this dataset)" in text
 
 
 # ---------- propose_profile ----------
@@ -214,6 +328,12 @@ def test_propose_profile_uses_explicit_name_override(tmp_path: Path) -> None:
 
 
 def test_propose_profile_raises_on_invalid_primitive_name(tmp_path: Path) -> None:
+    """The schema constrains `primitive` to a Literal of registered names.
+    A typo / hallucinated primitive triggers complete_structured's retry
+    path; if the model fails twice it raises LLMValidationError, which is
+    the right loud failure for an unrecoverable LLM mistake."""
+    from digest.llm.client import LLMValidationError
+
     bad_payload = json.dumps(
         {
             "name": "bad",
@@ -226,7 +346,7 @@ def test_propose_profile_raises_on_invalid_primitive_name(tmp_path: Path) -> Non
     src = _csv_source(tmp_path)
     with patch("digest.llm.client.litellm.completion") as comp:
         comp.return_value = _fake_response(bad_payload)
-        with pytest.raises(GeneratorError, match="not_a_real_primitive"):
+        with pytest.raises(LLMValidationError, match="not_a_real_primitive"):
             propose_profile(src)
 
 
