@@ -1,0 +1,70 @@
+name: training_satisfaction_analysis
+description: >-
+  Imported from legacy data-digest-pipeline profile of the same name.
+  Computes per-question satisfaction means (q4-q14), compares training
+  groups (project_parent_name) on overall satisfaction (q11) via
+  Kruskal-Wallis, and profiles each group across all rating questions.
+
+  Drops two legacy sub-tasks that have no v2 primitive: temporal trend
+  regression (was: linear regression of satisfaction over time per group)
+  and qualitative feedback analysis (was: keyword/theme/sentiment on
+  q15/q17 free text). See examples/legacy/MIGRATION.md for the gap
+  inventory and extension paths.
+
+  Default data_source path is the legacy repo CSV. Override with
+  `digest run examples/legacy/training_satisfaction_analysis.yaml
+  --source <PATH> [--no-narrative]`.
+data_source:
+  type: csv
+  path: csv/feedback.csv
+seed: 42
+sub_tasks:
+  - id: prep
+    primitive: prepare
+    params:
+      dropna: true
+      dropna_subset:
+        - q4
+        - q5
+        - q6
+        - q7
+        - q8
+        - q9
+        - q10
+        - q11
+        - q13
+        - q14
+        - project_parent_name
+      coerce_dtypes:
+        q4: int64
+        q5: int64
+        q6: int64
+        q7: int64
+        q8: int64
+        q9: int64
+        q10: int64
+        q11: int64
+        q13: int64
+        q14: int64
+        created_at: "datetime64[ns]"
+  - id: stats
+    primitive: descriptive_stats
+    depends_on: [prep]
+    params:
+      columns: [q4, q5, q6, q7, q8, q9, q10, q11, q13, q14]
+  - id: compare_q11
+    primitive: compare_groups
+    depends_on: [prep]
+    params:
+      value_column: q11
+      group_column: project_parent_name
+      test: kruskal
+  - id: profile_by_group
+    primitive: profile_groups
+    depends_on: [prep]
+    params:
+      group_column: project_parent_name
+      feature_columns: [q4, q5, q6, q7, q8, q9, q10, q11, q13, q14]
+narrative:
+  enabled: true
+  template: executive_summary
