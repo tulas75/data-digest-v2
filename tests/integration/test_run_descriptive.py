@@ -91,11 +91,9 @@ def test_two_runs_produce_byte_identical_outputs(tmp_path: Path) -> None:
         assert files_a[relpath] == files_b[relpath], f"{relpath} differs between runs"
 
 
-def test_no_llm_run_makes_no_network_imports(tmp_path: Path) -> None:
-    """Smoke check: with narrative disabled, the orchestrator never imports
-    `digest.llm.*`. We verify by listing currently loaded modules after a run.
-    """
-    import sys
+def test_no_llm_run_does_not_call_litellm(tmp_path: Path) -> None:
+    """AC-6: with narrative disabled, no LLM completion is invoked."""
+    from unittest.mock import patch
 
     csv = tmp_path / "data.csv"
     yaml_path = tmp_path / "profile.yaml"
@@ -103,7 +101,6 @@ def test_no_llm_run_makes_no_network_imports(tmp_path: Path) -> None:
     _write_profile_yaml(yaml_path, csv)
 
     spec = load_profile_spec(yaml_path)
-    run_profile(spec, tmp_path / "run_x")
-
-    llm_modules = [m for m in sys.modules if m.startswith("digest.llm.")]
-    assert llm_modules == [], f"unexpected LLM imports: {llm_modules}"
+    with patch("digest.llm.client.litellm.completion") as comp:
+        run_profile(spec, tmp_path / "run_x")
+    assert comp.call_count == 0

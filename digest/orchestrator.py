@@ -111,5 +111,12 @@ def run_profile(spec: ProfileSpec, output_dir: Path) -> RunResults:
 
     source_fingerprint = source.fingerprint()
     write_manifest(spec, results, source_fingerprint, output_dir)
-    write_report(spec, results, source_fingerprint, output_dir, narrative=None)
+
+    narrative: str | None = None
+    if spec.narrative.enabled:
+        from digest.llm.narrative import render_narrative
+
+        narrative = render_narrative(spec, results, model=spec.narrative.model)
+
+    write_report(spec, results, source_fingerprint, output_dir, narrative=narrative)
     return results
