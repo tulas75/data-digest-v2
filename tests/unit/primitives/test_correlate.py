@@ -54,18 +54,11 @@ def test_correlate_columns_filter() -> None:
     assert {pairs[0].col_a, pairs[0].col_b} == {"a", "c"}
 
 
-def test_correlate_emits_heatmap_chart() -> None:
-    out = run(_correlated_df(), CorrelateParams())
-    assert out.chart_png is not None
-    assert out.chart_png.startswith(b"\x89PNG")
-
-
 def test_correlate_is_deterministic() -> None:
     df = _correlated_df()
     a = run(df, CorrelateParams())
     b = run(df, CorrelateParams())
     assert hash(a.findings.model_dump_json()) == hash(b.findings.model_dump_json())
-    assert a.chart_png == b.chart_png
 
 
 def test_correlate_unknown_column_raises() -> None:

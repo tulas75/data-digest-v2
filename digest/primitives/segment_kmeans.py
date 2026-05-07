@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from matplotlib.figure import Figure
 from pydantic import BaseModel, ConfigDict, Field
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
@@ -18,7 +17,6 @@ from sklearn.preprocessing import StandardScaler
 
 from digest.findings import Findings
 from digest.primitives.base import Primitive, PrimitiveOutput, register
-from digest.render.charts import render_chart
 
 
 class SegmentKMeansParams(BaseModel):
@@ -30,6 +28,16 @@ class SegmentKMeansParams(BaseModel):
     random_state: int = 42
 
 
+class ClusterPoint(BaseModel):
+    """A subsampled (PC1, PC2) projection coloured by cluster id."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    pc1: float
+    pc2: float
+    cluster: int
+
+
 class SegmentKMeansFindings(Findings):
     k: int
     features: list[str]
@@ -37,6 +45,10 @@ class SegmentKMeansFindings(Findings):
     cluster_centers: list[list[float]]
     inertia: float
     silhouette: float | None
+    points: list[ClusterPoint]
+
+
+_POINTS_CAP = 300
 
 
 def _validate_features(df: pd.DataFrame, features: list[str]) -> None:
@@ -48,22 +60,30 @@ def _validate_features(df: pd.DataFrame, features: list[str]) -> None:
         raise ValueError(f"segment_kmeans: features must be numeric: {non_numeric}")
 
 
-def _render_pca_scatter(
-    coords: np.ndarray,
-    labels: np.ndarray,
-    k: int,
-) -> bytes:
-    def draw(fig: Figure) -> None:
-        ax = fig.add_subplot()
-        for cid in range(k):
-            mask = labels == cid
-            ax.scatter(coords[mask, 0], coords[mask, 1], s=15, label=f"c{cid}")
-        ax.set_xlabel("PC1")
-        ax.set_ylabel("PC2")
-        ax.legend(loc="best", fontsize="small")
-        fig.tight_layout()
-
-    return render_chart(draw)
+def _subsample_clusters(
+    coords: np.ndarray, labels: np.ndarray, k: int, cap: int = _POINTS_CAP
+) -> list[ClusterPoint]:
+    """Stride-sample each cluster proportionally to its size."""
+    if coords.size == 0:
+        return []
+    chosen: list[int] = []
+    n_total = labels.size
+    for cid in range(k):
+        idx = np.where(labels == cid)[0]
+        if idx.size == 0:
+            continue
+        per_cluster_cap = max(1, int(cap * idx.size / n_total))
+        step = max(1, idx.size // per_cluster_cap)
+        chosen.extend(int(i) for i in idx[::step][:per_cluster_cap])
+    chosen.sort()
+    return [
+        ClusterPoint(
+            pc1=float(coords[i, 0]),
+            pc2=float(coords[i, 1]),
+            cluster=int(labels[i]),
+        )
+        for i in chosen
+    ]
 
 
 def run(
@@ -116,9 +136,9 @@ def run(
         cluster_centers=[[float(v) for v in row] for row in centers],
         inertia=float(km.inertia_),
         silhouette=sil,
+        points=_subsample_clusters(coords, labels, params.k),
     )
-    chart = _render_pca_scatter(coords, labels, params.k)
-    return PrimitiveOutput(findings=findings, chart_png=chart, dataframe=out_df)
+    return PrimitiveOutput(findings=findings, dataframe=out_df)
 
 
 primitive = Primitive(

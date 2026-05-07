@@ -8,12 +8,10 @@ quickly identify which groups stand out on which features.
 from __future__ import annotations
 
 import pandas as pd
-from matplotlib.figure import Figure
 from pydantic import BaseModel, ConfigDict
 
 from digest.findings import Findings
 from digest.primitives.base import Primitive, PrimitiveOutput, register
-from digest.render.charts import render_chart
 
 
 class ProfileGroupsParams(BaseModel):
@@ -86,19 +84,6 @@ def _cohens_d(group: pd.Series, overall_mean: float, overall_std: float) -> floa
     return float((g_mean - overall_mean) / overall_std)
 
 
-def _render_group_size_bar(groups: list[GroupProfile]) -> bytes:
-    names = [g.name for g in groups]
-    sizes = [g.n for g in groups]
-
-    def draw(fig: Figure) -> None:
-        ax = fig.add_subplot()
-        ax.bar(names, sizes)
-        ax.set_ylabel("count")
-        fig.tight_layout()
-
-    return render_chart(draw)
-
-
 def run(
     df: pd.DataFrame,
     params: ProfileGroupsParams,
@@ -139,8 +124,7 @@ def run(
         feature_columns=features,
         groups=groups,
     )
-    chart = _render_group_size_bar(groups)
-    return PrimitiveOutput(findings=findings, chart_png=chart)
+    return PrimitiveOutput(findings=findings)
 
 
 primitive = Primitive(

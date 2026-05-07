@@ -11,13 +11,11 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
-from matplotlib.figure import Figure
 from pydantic import BaseModel, ConfigDict, Field
 from sklearn.ensemble import IsolationForest
 
 from digest.findings import Findings
 from digest.primitives.base import Primitive, PrimitiveOutput, register
-from digest.render.charts import render_chart
 
 OutlierMethod = Literal["iqr", "zscore", "isolation_forest"]
 
@@ -33,6 +31,15 @@ class DetectOutliersParams(BaseModel):
     random_state: int = 42
 
 
+class OutlierPoint(BaseModel):
+    """A single subsampled value with its outlier classification."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    value: float
+    is_outlier: bool
+
+
 class DetectOutliersFindings(Findings):
     column: str
     method: OutlierMethod
@@ -43,6 +50,10 @@ class DetectOutliersFindings(Findings):
     upper_bound: float | None
     inlier_mean: float | None
     outlier_mean: float | None
+    points: list[OutlierPoint]
+
+
+_POINTS_CAP = 200
 
 
 def _validate(df: pd.DataFrame, column: str) -> None:
@@ -79,22 +90,29 @@ def _isolation_forest_mask(
     return mask
 
 
-def _render_hist_with_band(
-    values: np.ndarray, mask: np.ndarray, lo: float | None, hi: float | None
-) -> bytes:
-    def draw(fig: Figure) -> None:
-        ax = fig.add_subplot()
-        ax.hist(values, bins=30, alpha=0.7)
-        if lo is not None:
-            ax.axvline(lo, color="red", linestyle="--", label="lower")
-        if hi is not None:
-            ax.axvline(hi, color="red", linestyle="--", label="upper")
-        if mask.any():
-            ax.scatter(values[mask], np.zeros(int(mask.sum())), color="red", s=20, label="outlier")
-        ax.legend(loc="best", fontsize="small")
-        fig.tight_layout()
-
-    return render_chart(draw)
+def _subsample_points(
+    values: np.ndarray, mask: np.ndarray, cap: int = _POINTS_CAP
+) -> list[OutlierPoint]:
+    """Subsample so the cap is shared between inliers and outliers proportionally."""
+    if values.size == 0:
+        return []
+    inlier_idx = np.where(~mask)[0]
+    outlier_idx = np.where(mask)[0]
+    n_total = values.size
+    in_cap = max(0, int(cap * inlier_idx.size / n_total))
+    out_cap = max(0, cap - in_cap)
+    in_step = max(1, inlier_idx.size // in_cap) if in_cap else max(1, inlier_idx.size)
+    out_step = max(1, outlier_idx.size // out_cap) if out_cap else max(1, outlier_idx.size or 1)
+    chosen: list[int] = []
+    if in_cap and inlier_idx.size:
+        chosen.extend(int(i) for i in inlier_idx[::in_step][:in_cap])
+    if out_cap and outlier_idx.size:
+        chosen.extend(int(i) for i in outlier_idx[::out_step][:out_cap])
+    chosen.sort()
+    return [
+        OutlierPoint(value=float(values[i]), is_outlier=bool(mask[i]))
+        for i in chosen
+    ]
 
 
 def run(
@@ -141,9 +159,9 @@ def run(
         upper_bound=upper,
         inlier_mean=inlier_mean,
         outlier_mean=outlier_mean,
+        points=_subsample_points(values, mask),
     )
-    chart = _render_hist_with_band(values, mask, lower, upper)
-    return PrimitiveOutput(findings=findings, chart_png=chart, dataframe=sub)
+    return PrimitiveOutput(findings=findings, dataframe=sub)
 
 
 primitive = Primitive(

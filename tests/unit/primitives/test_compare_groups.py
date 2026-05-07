@@ -75,19 +75,12 @@ def test_compare_groups_explicit_mannwhitney_two_groups() -> None:
     assert out.findings.test_used == "mannwhitney"  # type: ignore[attr-defined]
 
 
-def test_compare_groups_emits_chart() -> None:
-    out = run(_two_group_df(), CompareGroupsParams(value_column="value", group_column="group"))
-    assert out.chart_png is not None
-    assert out.chart_png.startswith(b"\x89PNG")
-
-
 def test_compare_groups_is_deterministic() -> None:
     df = _two_group_df()
     params = CompareGroupsParams(value_column="value", group_column="group")
     a = run(df, params)
     b = run(df, params)
     assert hash(a.findings.model_dump_json()) == hash(b.findings.model_dump_json())
-    assert a.chart_png == b.chart_png
 
 
 def test_compare_groups_t_test_requires_two_groups() -> None:

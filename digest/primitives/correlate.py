@@ -5,12 +5,10 @@ from __future__ import annotations
 from typing import Literal
 
 import pandas as pd
-from matplotlib.figure import Figure
 from pydantic import BaseModel, ConfigDict, Field
 
 from digest.findings import Findings
 from digest.primitives.base import Primitive, PrimitiveOutput, register
-from digest.render.charts import render_chart
 
 CorrelationMethod = Literal["pearson", "spearman", "kendall"]
 
@@ -46,20 +44,6 @@ def _select_numeric_columns(df: pd.DataFrame, requested: list[str] | None) -> li
             raise ValueError(f"correlate: columns missing from dataframe: {missing}")
         cols = [c for c in requested if pd.api.types.is_numeric_dtype(df[c])]
     return sorted(cols)
-
-
-def _render_heatmap(corr: pd.DataFrame) -> bytes:
-    def draw(fig: Figure) -> None:
-        ax = fig.add_subplot()
-        im = ax.imshow(corr.to_numpy(), vmin=-1.0, vmax=1.0, cmap="coolwarm")
-        ax.set_xticks(range(len(corr.columns)))
-        ax.set_yticks(range(len(corr.columns)))
-        ax.set_xticklabels(corr.columns, rotation=45, ha="right")
-        ax.set_yticklabels(corr.columns)
-        fig.colorbar(im, ax=ax)
-        fig.tight_layout()
-
-    return render_chart(draw)
 
 
 def run(
@@ -98,8 +82,7 @@ def run(
         method=params.method,
         pairs=pairs,
     )
-    chart = _render_heatmap(corr)
-    return PrimitiveOutput(findings=findings, chart_png=chart)
+    return PrimitiveOutput(findings=findings)
 
 
 primitive = Primitive(

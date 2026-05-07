@@ -45,20 +45,12 @@ def test_segment_kmeans_findings_have_k_centers() -> None:
     assert all(len(c) == 2 for c in centers)
 
 
-def test_segment_kmeans_emits_chart() -> None:
-    df = _three_blob_df()
-    out = run(df, SegmentKMeansParams(features=["x", "y"], k=3))
-    assert out.chart_png is not None
-    assert out.chart_png.startswith(b"\x89PNG")
-
-
 def test_segment_kmeans_is_deterministic() -> None:
     df = _three_blob_df()
     params = SegmentKMeansParams(features=["x", "y"], k=3, random_state=42)
     a = run(df, params)
     b = run(df, params)
     assert hash(a.findings.model_dump_json()) == hash(b.findings.model_dump_json())
-    assert a.chart_png == b.chart_png
 
 
 def test_segment_kmeans_unknown_feature_raises() -> None:

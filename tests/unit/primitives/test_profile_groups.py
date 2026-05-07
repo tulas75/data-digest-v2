@@ -61,19 +61,12 @@ def test_profile_groups_explicit_features_filter() -> None:
     assert list(g.features) == ["x"]
 
 
-def test_profile_groups_emits_chart() -> None:
-    out = run(_grouped_df(), ProfileGroupsParams(group_column="group"))
-    assert out.chart_png is not None
-    assert out.chart_png.startswith(b"\x89PNG")
-
-
 def test_profile_groups_is_deterministic() -> None:
     df = _grouped_df()
     p = ProfileGroupsParams(group_column="group")
     a = run(df, p)
     b = run(df, p)
     assert hash(a.findings.model_dump_json()) == hash(b.findings.model_dump_json())
-    assert a.chart_png == b.chart_png
 
 
 def test_profile_groups_unknown_group_column_raises() -> None:

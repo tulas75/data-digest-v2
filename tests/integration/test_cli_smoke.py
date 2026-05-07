@@ -54,4 +54,5 @@ def test_cli_run_subprocess_descriptive_overview(tmp_path: Path) -> None:
     assert (out / "report.html").exists()
     assert (out / "run_manifest.json").exists()
     assert (out / "findings" / "stats.json").exists()
-    assert (out / "charts" / "stats.png").exists()
+    # Charts are now inline Chart.js JSON inside report.html, no PNG side-files.
+    assert '<canvas id="chart-' in (out / "report.html").read_text()

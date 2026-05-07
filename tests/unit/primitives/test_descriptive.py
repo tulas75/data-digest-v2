@@ -61,18 +61,11 @@ def test_descriptive_quantile_keys_are_stable_strings() -> None:
     assert list(age.quantiles) == ["0.1", "0.5", "0.9"]
 
 
-def test_descriptive_emits_chart() -> None:
-    out = run(_mixed_df(), DescriptiveParams())
-    assert out.chart_png is not None
-    assert out.chart_png.startswith(b"\x89PNG")
-
-
 def test_descriptive_is_deterministic() -> None:
     df = _mixed_df()
     a = run(df, DescriptiveParams())
     b = run(df, DescriptiveParams())
     assert hash(a.findings.model_dump_json()) == hash(b.findings.model_dump_json())
-    assert a.chart_png == b.chart_png
 
 
 def test_descriptive_handles_all_null_numeric() -> None:

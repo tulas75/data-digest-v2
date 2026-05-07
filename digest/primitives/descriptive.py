@@ -5,12 +5,10 @@ from __future__ import annotations
 import math
 
 import pandas as pd
-from matplotlib.figure import Figure
 from pydantic import BaseModel, ConfigDict, Field
 
 from digest.findings import Findings
 from digest.primitives.base import Primitive, PrimitiveOutput, register
-from digest.render.charts import render_chart
 
 
 class DescriptiveParams(BaseModel):
@@ -99,25 +97,6 @@ def _summarize_categorical(s: pd.Series, top_k: int) -> CategoricalSummary:
     )
 
 
-def _render_histograms(df: pd.DataFrame, columns: list[str]) -> bytes | None:
-    if not columns:
-        return None
-
-    n = len(columns)
-    cols = min(3, n)
-    rows = (n + cols - 1) // cols
-
-    def draw(fig: Figure) -> None:
-        fig.set_size_inches(cols * 3.5, rows * 2.8)
-        for i, col in enumerate(columns, start=1):
-            ax = fig.add_subplot(rows, cols, i)
-            ax.hist(df[col].dropna().to_numpy(), bins=20)
-            ax.set_title(col)
-        fig.tight_layout()
-
-    return render_chart(draw, figsize=(cols * 3.5, rows * 2.8))
-
-
 def run(
     df: pd.DataFrame,
     params: DescriptiveParams,
@@ -147,8 +126,7 @@ def run(
         categorical=categorical,
     )
 
-    chart = _render_histograms(df, numeric_cols)
-    return PrimitiveOutput(findings=findings, chart_png=chart)
+    return PrimitiveOutput(findings=findings)
 
 
 primitive = Primitive(

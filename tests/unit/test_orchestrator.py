@@ -154,7 +154,8 @@ def test_run_profile_writes_findings_and_manifest(tmp_path: Path) -> None:
 
     assert "stats" in results
     assert (out / "findings" / "stats.json").exists()
-    assert (out / "charts" / "stats.png").exists()
+    # Charts moved from PNG side-files to inline Chart.js JSON in report.html.
+    assert not (out / "charts").exists()
     assert (out / "run_manifest.json").exists()
 
 

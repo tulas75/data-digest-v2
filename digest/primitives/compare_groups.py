@@ -10,13 +10,11 @@ from __future__ import annotations
 from typing import Literal
 
 import pandas as pd
-from matplotlib.figure import Figure
 from pydantic import BaseModel, ConfigDict, Field
 from scipy import stats
 
 from digest.findings import Findings
 from digest.primitives.base import Primitive, PrimitiveOutput, register
-from digest.render.charts import render_chart
 
 TestKind = Literal["auto", "t", "anova", "kruskal", "mannwhitney"]
 ResolvedTest = Literal["t", "anova", "kruskal", "mannwhitney"]
@@ -98,21 +96,6 @@ def _summarize(name: str, values: pd.Series) -> GroupSummary:
     )
 
 
-def _render_boxplot(
-    samples_by_name: dict[str, pd.Series],
-    value_column: str,
-) -> bytes:
-    names = list(samples_by_name)
-
-    def draw(fig: Figure) -> None:
-        ax = fig.add_subplot()
-        ax.boxplot([samples_by_name[n].to_numpy() for n in names], tick_labels=names)
-        ax.set_ylabel(value_column)
-        fig.tight_layout()
-
-    return render_chart(draw)
-
-
 def run(
     df: pd.DataFrame,
     params: CompareGroupsParams,
@@ -151,8 +134,7 @@ def run(
         alpha=params.alpha,
         groups=groups,
     )
-    chart = _render_boxplot(samples_by_name, params.value_column)
-    return PrimitiveOutput(findings=findings, chart_png=chart)
+    return PrimitiveOutput(findings=findings)
 
 
 primitive = Primitive(

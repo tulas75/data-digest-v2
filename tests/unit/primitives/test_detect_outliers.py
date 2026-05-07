@@ -50,19 +50,12 @@ def test_detect_outliers_isolation_forest_method() -> None:
     assert out.findings.upper_bound is None  # type: ignore[attr-defined]
 
 
-def test_detect_outliers_emits_chart() -> None:
-    out = run(_df_with_known_outliers(), DetectOutliersParams(column="x", method="iqr"))
-    assert out.chart_png is not None
-    assert out.chart_png.startswith(b"\x89PNG")
-
-
 def test_detect_outliers_is_deterministic_iqr() -> None:
     df = _df_with_known_outliers()
     p = DetectOutliersParams(column="x", method="iqr")
     a = run(df, p)
     b = run(df, p)
     assert hash(a.findings.model_dump_json()) == hash(b.findings.model_dump_json())
-    assert a.chart_png == b.chart_png
 
 
 def test_detect_outliers_is_deterministic_isolation_forest() -> None:

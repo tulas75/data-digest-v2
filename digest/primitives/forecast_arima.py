@@ -11,13 +11,11 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from matplotlib.figure import Figure
 from pydantic import BaseModel, ConfigDict, Field
 from statsmodels.tsa.arima.model import ARIMA
 
 from digest.findings import Findings
 from digest.primitives.base import Primitive, PrimitiveOutput, register
-from digest.render.charts import render_chart
 
 
 class ForecastArimaParams(BaseModel):
@@ -39,6 +37,15 @@ class ForecastPoint(BaseModel):
     upper_95: float
 
 
+class HistoryPoint(BaseModel):
+    """Subsampled actual observation prior to the forecast horizon."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    timestamp: str
+    value: float
+
+
 class ForecastArimaFindings(Findings):
     time_column: str
     value_column: str
@@ -48,6 +55,10 @@ class ForecastArimaFindings(Findings):
     bic: float
     rmse_train: float
     forecast: list[ForecastPoint]
+    history: list[HistoryPoint]
+
+
+_HISTORY_CAP = 120
 
 
 def _validate(df: pd.DataFrame, time_col: str, value_col: str) -> None:
@@ -70,27 +81,16 @@ def _prepare_series(
     return ts
 
 
-def _render_forecast_chart(
-    history: pd.Series,
-    forecast_points: list[ForecastPoint],
-    value_column: str,
-) -> bytes:
-    fc_dates = pd.to_datetime([p.timestamp for p in forecast_points])
-    fc_mean = np.array([p.mean for p in forecast_points])
-    fc_low = np.array([p.lower_95 for p in forecast_points])
-    fc_high = np.array([p.upper_95 for p in forecast_points])
-
-    def draw(fig: Figure) -> None:
-        ax = fig.add_subplot()
-        ax.plot(history.index, history.to_numpy(), label="actual")
-        ax.plot(fc_dates, fc_mean, label="forecast", color="orange")
-        ax.fill_between(fc_dates, fc_low, fc_high, alpha=0.2, color="orange", label="95% CI")
-        ax.set_ylabel(value_column)
-        ax.legend(loc="best", fontsize="small")
-        fig.autofmt_xdate()
-        fig.tight_layout()
-
-    return render_chart(draw)
+def _subsample_history(s: pd.Series, cap: int = _HISTORY_CAP) -> list[HistoryPoint]:
+    s = s.dropna()
+    if s.size == 0:
+        return []
+    step = max(1, s.size // cap)
+    out: list[HistoryPoint] = []
+    for i in range(0, s.size, step):
+        ts = pd.Timestamp(s.index[i]).isoformat()
+        out.append(HistoryPoint(timestamp=ts, value=float(s.iloc[i])))
+    return out
 
 
 def run(
@@ -143,9 +143,9 @@ def run(
         bic=float(res.bic),
         rmse_train=rmse,
         forecast=points,
+        history=_subsample_history(ts),
     )
-    chart = _render_forecast_chart(ts.dropna(), points, params.value_column)
-    return PrimitiveOutput(findings=findings, chart_png=chart)
+    return PrimitiveOutput(findings=findings)
 
 
 primitive = Primitive(
