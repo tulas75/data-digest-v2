@@ -65,19 +65,12 @@ def _input_dataframe(
 
 def _write_findings(output_dir: Path, results: RunResults) -> None:
     findings_dir = output_dir / "findings"
-    charts_dir = output_dir / "charts"
     findings_dir.mkdir(parents=True, exist_ok=True)
-
-    any_chart = any(o.chart_png is not None for o in results.values())
-    if any_chart:
-        charts_dir.mkdir(parents=True, exist_ok=True)
 
     for task_id, output in results.items():
         (findings_dir / f"{task_id}.json").write_text(
             output.findings.model_dump_json(indent=2)
         )
-        if output.chart_png is not None:
-            (charts_dir / f"{task_id}.png").write_bytes(output.chart_png)
 
 
 def run_profile(spec: ProfileSpec, output_dir: Path) -> RunResults:
@@ -112,11 +105,20 @@ def run_profile(spec: ProfileSpec, output_dir: Path) -> RunResults:
     source_fingerprint = source.fingerprint()
     write_manifest(spec, results, source_fingerprint, output_dir)
 
-    narrative: str | None = None
+    from digest.llm.narrative import NarrativeResult
+
+    narrative: NarrativeResult | None = None
     if spec.narrative.enabled:
         from digest.llm.narrative import render_narrative
 
         narrative = render_narrative(spec, results, model=spec.narrative.model)
 
-    write_report(spec, results, source_fingerprint, output_dir, narrative=narrative)
+    write_report(
+        spec,
+        results,
+        source_fingerprint,
+        output_dir,
+        narrative=narrative,
+        column_labels=source.column_labels() or None,
+    )
     return results

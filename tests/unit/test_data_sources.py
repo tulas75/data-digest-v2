@@ -83,6 +83,58 @@ def test_csv_source_missing_file_raises(tmp_path: Path) -> None:
         src.load()
 
 
+def test_csv_source_header_label_row_drops_label_row_from_load(
+    tmp_path: Path,
+) -> None:
+    """Mirrors the legacy survey CSV shape: row 0 contains question text,
+    rows 1+ are real numeric data. With ``header_label_row=0`` the labels
+    row never reaches downstream primitives."""
+    csv_path = tmp_path / "feedback.csv"
+    csv_path.write_text(
+        "id,q4,q5\n"
+        "id,Quanto sei soddisfatto/a?,Adeguatezza materiali?\n"
+        "001,4,3\n"
+        "002,2,4\n"
+    )
+    src = CsvSource(path=csv_path, header_label_row=0)
+    df = src.load()
+    assert len(df) == 2
+    assert "Quanto sei soddisfatto" not in df["q4"].astype(str).tolist()
+
+
+def test_csv_source_column_labels_extracted_from_label_row(tmp_path: Path) -> None:
+    csv_path = tmp_path / "feedback.csv"
+    csv_path.write_text(
+        "id,q4,q5\n"
+        "id,Quanto sei soddisfatto/a?,Adeguatezza materiali?\n"
+        "001,4,3\n"
+    )
+    labels = CsvSource(path=csv_path, header_label_row=0).column_labels()
+    # Cells whose value equals the column header are skipped (they carry no
+    # extra information). Only q4 and q5 yield labels here.
+    assert "id" not in labels
+    assert labels["q4"] == "Quanto sei soddisfatto/a?"
+    assert labels["q5"] == "Adeguatezza materiali?"
+
+
+def test_csv_source_column_labels_empty_without_label_row(tmp_path: Path) -> None:
+    csv_path = tmp_path / "feedback.csv"
+    csv_path.write_text("id,q4\n001,4\n002,3\n")
+    assert CsvSource(path=csv_path).column_labels() == {}
+
+
+def test_csv_source_fingerprint_changes_with_label_row_setting(
+    tmp_path: Path,
+) -> None:
+    csv_path = tmp_path / "x.csv"
+    csv_path.write_text("a,b\n1,2\n3,4\n")
+    a = CsvSource(path=csv_path).fingerprint()
+    b = CsvSource(path=csv_path, header_label_row=0).fingerprint()
+    # Different effective input -> different fingerprint, so reruns are not
+    # accidentally treated as identical.
+    assert a != b
+
+
 # ---------- ParquetSource ----------
 
 

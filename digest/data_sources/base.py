@@ -25,7 +25,16 @@ class DataSource(ABC):
 
     @abstractmethod
     def fingerprint(self) -> str:
-        """Stable identifier for the loaded data — used in run_manifest.json."""
+        """Stable identifier for the loaded data - used in run_manifest.json."""
+
+    def column_labels(self) -> dict[str, str]:
+        """Optional mapping from column name to a longer human-readable label.
+
+        Used by sources that want to surface domain context the column
+        headers do not capture (e.g. legacy CSVs whose first data row holds
+        question text). Default is an empty dict; sources opt in.
+        """
+        return {}
 
 
 def hash_dataframe(df: pd.DataFrame) -> str:

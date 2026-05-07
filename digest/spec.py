@@ -27,6 +27,7 @@ class _Frozen(BaseModel):
 class CsvSourceSpec(_Frozen):
     type: Literal["csv"]
     path: Path
+    header_label_row: int | None = None
 
 
 class ParquetSourceSpec(_Frozen):
@@ -127,7 +128,7 @@ def load_profile_spec(path: Path | str) -> ProfileSpec:
 def build_data_source(spec: DataSourceSpec) -> DataSource:
     """Translate a parsed DataSourceSpec into a runnable DataSource."""
     if isinstance(spec, CsvSourceSpec):
-        return CsvSource(path=spec.path)
+        return CsvSource(path=spec.path, header_label_row=spec.header_label_row)
     if isinstance(spec, ParquetSourceSpec):
         return ParquetSource(path=spec.path)
     if isinstance(spec, PostgresSourceSpec):
