@@ -55,9 +55,8 @@ def test_get_unknown_primitive_lists_available() -> None:
         get("missing")
 
 
-def test_primitive_output_holds_findings_chart_dataframe() -> None:
+def test_primitive_output_holds_findings_and_dataframe() -> None:
     df = pd.DataFrame({"a": [1, 2, 3]})
-    out = PrimitiveOutput(findings=_F(primitive="dummy"), chart_png=b"\x89PNG", dataframe=df)
+    out = PrimitiveOutput(findings=_F(primitive="dummy"), dataframe=df)
     assert out.findings.primitive == "dummy"
-    assert out.chart_png == b"\x89PNG"
     assert out.dataframe is df

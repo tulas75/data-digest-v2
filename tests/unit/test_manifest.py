@@ -127,3 +127,31 @@ def test_manifest_records_task_order(tmp_path: Path) -> None:
     m = json.loads((out / "run_manifest.json").read_text())
     assert m["task_order"] == ["a", "b"]
     assert set(m["findings_hashes"]) == {"a", "b"}
+
+
+def test_manifest_deterministic_true_by_default(tmp_path: Path) -> None:
+    spec = _spec(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    write_manifest(spec, _results(1), source_fingerprint="fp", output_dir=out)
+    m = json.loads((out / "run_manifest.json").read_text())
+    assert m["deterministic"] is True
+
+
+def test_manifest_deterministic_false_when_any_task_flags_it(tmp_path: Path) -> None:
+    """A finding with ``deterministic=False`` (e.g. sentiment_classify) should
+    propagate to a top-level ``deterministic: false`` in the manifest."""
+
+    class _NondetF(Findings):
+        deterministic: bool = False
+
+    spec = _spec(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    results: RunResults = OrderedDict()
+    results["a"] = PrimitiveOutput(findings=_FakeFindings(primitive="x", payload=1))
+    results["b"] = PrimitiveOutput(findings=_NondetF(primitive="sentiment_classify"))
+    write_manifest(spec, results, source_fingerprint="fp", output_dir=out)
+
+    m = json.loads((out / "run_manifest.json").read_text())
+    assert m["deterministic"] is False

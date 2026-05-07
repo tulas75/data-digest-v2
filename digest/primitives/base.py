@@ -5,8 +5,9 @@ findings model, and a `run` callable. Primitives register themselves at import
 time; the orchestrator looks them up by name.
 
 `PrimitiveOutput` carries:
-- `findings`: typed Pydantic structured output (always present)
-- `chart_png`: optional rendered PNG bytes
+- `findings`: typed Pydantic structured output (always present). Findings
+  carry the data the renderer needs to build interactive Chart.js charts;
+  matplotlib is no longer a dependency.
 - `dataframe`: optional transformed DataFrame, for primitives that produce
   data downstream tasks consume (e.g. `prepare`, `segment_kmeans`).
 """
@@ -28,7 +29,6 @@ if TYPE_CHECKING:
 @dataclass(eq=False)
 class PrimitiveOutput:
     findings: Findings
-    chart_png: bytes | None = None
     dataframe: pd.DataFrame | None = None
 
 
@@ -73,13 +73,20 @@ def _import_all() -> None:
     """
     from digest.primitives import (  # noqa: F401
         compare_groups,
+        composite_index,
         correlate,
         descriptive,
         detect_outliers,
         forecast_arima,
+        group_ranking,
+        keyword_themes,
+        pairwise_compare,
         prepare,
         profile_groups,
         segment_kmeans,
+        sentiment_classify,
+        time_series_profile,
+        trend_detection,
     )
 
 

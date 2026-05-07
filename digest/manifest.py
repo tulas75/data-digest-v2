@@ -48,6 +48,18 @@ def _findings_hashes(results: RunResults) -> dict[str, str]:
     return {tid: _hash_str(o.findings.model_dump_json()) for tid, o in results.items()}
 
 
+def _is_deterministic(results: RunResults) -> bool:
+    """A run is deterministic only if every task says so. Primitives that call
+    LLMs at runtime (e.g. ``sentiment_classify``) carry ``deterministic=False``
+    on their findings; the manifest aggregates them here so consumers can tell
+    at a glance whether a rerun would be byte-identical."""
+    for output in results.values():
+        dump = output.findings.model_dump(mode="json")
+        if dump.get("deterministic") is False:
+            return False
+    return True
+
+
 def _package_versions() -> dict[str, str]:
     versions: dict[str, str] = {}
     for name in _TRACKED_PACKAGES:
@@ -74,6 +86,7 @@ def write_manifest(
         "profile_spec_hash": _spec_hash(spec),
         "source_hash": source_fingerprint,
         "seed": spec.seed,
+        "deterministic": _is_deterministic(results),
         "python_version": platform.python_version(),
         "implementation": sys.implementation.name,
         "package_versions": _package_versions(),
