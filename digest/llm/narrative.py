@@ -1,62 +1,51 @@
-"""Single-call narrative writer.
+"""Multi-call narrative writer.
 
-Takes structured `RunResults` + a `ProfileSpec` and produces 2-4 paragraphs
-of plain text suitable for the report's narrative slot. Every claim should
-be grounded in the findings - the system prompt enforces this, and we keep
-the prompt under AC-3's 1.5K-token budget by trimming long lists.
+Produces:
+- one focused paragraph per analytical task (via `narrative_sections`)
+- one 2-3 paragraph executive summary that synthesises them.
+
+Returns a structured `NarrativeResult` so the renderer can place the
+executive summary at the top of the report and the per-section paragraphs
+under their respective task headings, mirroring the legacy report shape.
+
+Determinism: this is the only nondeterministic step in a default run.
+`spec.narrative.enabled = false` disables every call here, preserving AC-6.
 """
 
 from __future__ import annotations
 
-import json
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-from digest.llm.client import NARRATIVE_DEFAULT_MODEL, complete_text
+from digest.llm.narrative_sections import (
+    salient_for_primitive,
+    summarize_executive,
+    summarize_section,
+)
 
 if TYPE_CHECKING:
     from digest.orchestrator import RunResults
     from digest.spec import ProfileSpec
 
 
-_LIST_CAP = 10
-_SYSTEM_PROMPT = (
-    "You are a data analyst summarizing analysis findings. "
-    "Output 2 to 4 short paragraphs of plain text. "
-    "No headings, lists, bullets, markdown, or HTML. "
-    "Lead with the most important number or comparison. "
-    "Keep every claim grounded in the provided findings. "
-    "Separate paragraphs with a single blank line."
-)
+@dataclass(frozen=True)
+class NarrativeResult:
+    """Structured narrative output passed to the HTML renderer."""
+
+    executive: str
+    sections: dict[str, str] = field(default_factory=dict)
 
 
-def _trim_lists(obj: Any, cap: int = _LIST_CAP) -> Any:
-    if isinstance(obj, list):
-        return [_trim_lists(x, cap) for x in obj[:cap]]
-    if isinstance(obj, dict):
-        return {k: _trim_lists(v, cap) for k, v in obj.items()}
-    return obj
-
-
-def _findings_to_prompt_payload(results: RunResults) -> dict[str, Any]:
-    payload: dict[str, Any] = {}
-    for task_id, output in results.items():
-        dump = output.findings.model_dump(mode="json")
-        payload[task_id] = _trim_lists(dump)
-    return payload
-
-
-def _build_prompt(spec: ProfileSpec, results: RunResults) -> tuple[str, str]:
-    payload = _findings_to_prompt_payload(results)
-    findings_json = json.dumps(payload, indent=2, ensure_ascii=False)
-    user_lines = [f"Profile: {spec.name}"]
-    if spec.description:
-        user_lines.append(spec.description)
-    user_lines.append("")
-    user_lines.append("Findings (JSON):")
-    user_lines.append(findings_json)
-    user_lines.append("")
-    user_lines.append("Write the summary.")
-    return _SYSTEM_PROMPT, "\n".join(user_lines)
+def _safe_section(
+    task_id: str, primitive: str, salient: dict[str, object], model: str | None
+) -> str | None:
+    """Generate a section paragraph; swallow LLM errors so one bad call does
+    not lose the rest of the run. Failed sections are simply omitted from
+    the executive summary input and from the report."""
+    try:
+        return summarize_section(task_id, primitive, salient, model=model).strip()
+    except Exception:
+        return None
 
 
 def render_narrative(
@@ -64,13 +53,27 @@ def render_narrative(
     results: RunResults,
     *,
     model: str | None = None,
-) -> str:
-    """Generate the narrative paragraphs from structured findings."""
-    system, user = _build_prompt(spec, results)
-    return complete_text(
-        system,
-        user,
-        model=model or NARRATIVE_DEFAULT_MODEL,
-        max_tokens=1500,
-        temperature=0.3,
-    )
+) -> NarrativeResult:
+    """Generate per-section paragraphs + an executive summary."""
+    sections: dict[str, str] = {}
+    for task_id, output in results.items():
+        primitive = output.findings.primitive
+        findings_dump = output.findings.model_dump(mode="json")
+        salient = salient_for_primitive(primitive, findings_dump)
+        if salient is None:
+            continue
+        paragraph = _safe_section(task_id, primitive, salient, model)
+        if paragraph:
+            sections[task_id] = paragraph
+
+    if sections:
+        try:
+            executive = summarize_executive(
+                spec.name, spec.description, sections, model=model
+            ).strip()
+        except Exception:
+            executive = ""
+    else:
+        executive = ""
+
+    return NarrativeResult(executive=executive, sections=sections)

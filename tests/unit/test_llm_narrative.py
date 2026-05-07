@@ -1,4 +1,4 @@
-"""Tests for digest/llm/narrative.py."""
+"""Tests for digest/llm/narrative.py and digest/llm/narrative_sections.py."""
 
 from __future__ import annotations
 
@@ -7,11 +7,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from digest.llm.client import count_tokens
-from digest.llm.narrative import (
-    _build_prompt,
-    _findings_to_prompt_payload,
-    _trim_lists,
-    render_narrative,
+from digest.llm.narrative import NarrativeResult, render_narrative
+from digest.llm.narrative_sections import (
+    _format_executive_user_prompt,
+    _format_salient_user_prompt,
+    is_narratable,
+    salient_for_primitive,
 )
 from digest.orchestrator import RunResults, run_profile
 from digest.spec import ProfileSpec
@@ -49,66 +50,158 @@ def _real_results(tmp_path: Path) -> tuple[ProfileSpec, RunResults]:
     return spec, results
 
 
-# ---------- _trim_lists ----------
+# ---------- is_narratable / salient_for_primitive ----------
 
 
-def test_trim_lists_caps_long_lists() -> None:
-    deep = {"a": list(range(50)), "b": {"c": list(range(50))}}
-    trimmed = _trim_lists(deep, cap=10)
-    assert len(trimmed["a"]) == 10
-    assert len(trimmed["b"]["c"]) == 10
+def test_prepare_is_not_narratable() -> None:
+    assert is_narratable("prepare") is False
+    assert salient_for_primitive("prepare", {"rows_after": 100}) is None
 
 
-def test_trim_lists_preserves_short_lists() -> None:
-    deep = {"a": [1, 2, 3]}
-    assert _trim_lists(deep, cap=10) == deep
+def test_unknown_primitive_returns_none() -> None:
+    assert salient_for_primitive("does_not_exist", {}) is None
 
 
-# ---------- _build_prompt + _findings_to_prompt_payload ----------
+def test_descriptive_stats_salient_extracts_column_counts() -> None:
+    findings = {
+        "primitive": "descriptive_stats",
+        "numeric": {
+            "a": {"mean": 1.0, "std": 0.5, "min": 0, "max": 2, "n_missing": 3, "count": 10},
+            "b": {"mean": 5.0, "std": 1.0, "min": 4, "max": 6, "n_missing": 0, "count": 13},
+        },
+        "categorical": {"region": {"n_unique": 3}},
+    }
+    out = salient_for_primitive("descriptive_stats", findings)
+    assert out is not None
+    assert out["n_numeric_columns"] == 2
+    assert out["n_categorical_columns"] == 1
+    assert out["highest_missing_column"]["column"] == "a"
 
 
-def test_build_prompt_includes_profile_name_and_description(tmp_path: Path) -> None:
-    spec, results = _real_results(tmp_path)
-    system, user = _build_prompt(spec, results)
-    assert "narrative-fixture" in user
-    assert "Tiny dataset" in user
-    assert system  # non-empty
+def test_compare_groups_salient_picks_highest_and_lowest() -> None:
+    findings = {
+        "primitive": "compare_groups",
+        "value_column": "score",
+        "group_column": "region",
+        "test_used": "kruskal",
+        "statistic": 12.5,
+        "p_value": 0.002,
+        "significant": True,
+        "alpha": 0.05,
+        "groups": [
+            {"name": "EU", "n": 20, "mean": 11.5, "std": 1.0, "median": 11.0},
+            {"name": "US", "n": 20, "mean": 13.5, "std": 1.0, "median": 13.0},
+        ],
+    }
+    out = salient_for_primitive("compare_groups", findings)
+    assert out is not None
+    assert out["highest"]["name"] == "US"
+    assert out["lowest"]["name"] == "EU"
+    assert out["significant"] is True
 
 
-def test_build_prompt_under_token_budget(tmp_path: Path) -> None:
-    spec, results = _real_results(tmp_path)
-    system, user = _build_prompt(spec, results)
-    # AC-3: each prompt ≤ 1500 tokens
-    assert count_tokens(system) < 1500
+def test_correlate_salient_returns_top_pos_and_neg() -> None:
+    findings = {
+        "primitive": "correlate",
+        "method": "pearson",
+        "pairs": [
+            {"col_a": "a", "col_b": "b", "r": 0.9, "n": 100},
+            {"col_a": "a", "col_b": "c", "r": -0.7, "n": 100},
+            {"col_a": "b", "col_b": "c", "r": 0.1, "n": 100},
+        ],
+    }
+    out = salient_for_primitive("correlate", findings)
+    assert out is not None
+    assert out["top_positive"][0]["r"] == 0.9
+    assert out["top_negative"][0]["r"] == -0.7
+
+
+# ---------- prompt budgets (AC-3) ----------
+
+
+def test_section_prompt_under_token_budget(tmp_path: Path) -> None:
+    _, results = _real_results(tmp_path)
+    for tid, output in results.items():
+        primitive = output.findings.primitive
+        salient = salient_for_primitive(primitive, output.findings.model_dump(mode="json"))
+        if salient is None:
+            continue
+        user = _format_salient_user_prompt(tid, primitive, salient)
+        assert count_tokens(user) < 1500
+
+
+def test_executive_prompt_under_token_budget() -> None:
+    sections = {
+        "stats": "First section paragraph with some content. " * 5,
+        "corr": "Second section paragraph. " * 5,
+        "compare": "Third section paragraph. " * 5,
+        "trend": "Fourth section paragraph. " * 5,
+    }
+    user = _format_executive_user_prompt("test-profile", "Test description.", sections)
     assert count_tokens(user) < 1500
 
 
-def test_findings_payload_keys_match_task_ids(tmp_path: Path) -> None:
-    _, results = _real_results(tmp_path)
-    payload = _findings_to_prompt_payload(results)
-    assert set(payload) == set(results)
+# ---------- render_narrative end-to-end ----------
 
 
-# ---------- render_narrative ----------
-
-
-def test_render_narrative_returns_assistant_text(tmp_path: Path) -> None:
+def test_render_narrative_returns_narrative_result(tmp_path: Path) -> None:
     spec, results = _real_results(tmp_path)
     with patch("digest.llm.client.litellm.completion") as comp:
-        comp.return_value = _fake_response("First paragraph.\n\nSecond paragraph.")
+        comp.return_value = _fake_response("Section text. With **42** in it.")
         out = render_narrative(spec, results)
-    assert "First paragraph." in out
-    assert "Second paragraph." in out
+    assert isinstance(out, NarrativeResult)
+    assert out.executive  # exec call happened
+    # `prep` is non-narratable so it's omitted; stats and corr produce sections.
+    assert "stats" in out.sections
+    assert "corr" in out.sections
+    assert "prep" not in out.sections
 
 
-def test_render_narrative_uses_narrative_model_by_default(tmp_path: Path) -> None:
-    from digest.llm.client import NARRATIVE_DEFAULT_MODEL
-
+def test_render_narrative_call_count_equals_sections_plus_executive(
+    tmp_path: Path,
+) -> None:
     spec, results = _real_results(tmp_path)
     with patch("digest.llm.client.litellm.completion") as comp:
         comp.return_value = _fake_response("OK.")
         render_narrative(spec, results)
-    assert comp.call_args.kwargs["model"] == NARRATIVE_DEFAULT_MODEL
+    # stats + corr → 2 sections + 1 executive = 3
+    assert comp.call_count == 3
+
+
+def test_render_narrative_zero_calls_when_no_narratable_tasks() -> None:
+    """A profile with only `prepare` produces no narrative calls."""
+    spec = ProfileSpec.model_validate(
+        {
+            "name": "empty-narratable",
+            "data_source": {"type": "csv", "path": "/tmp/none.csv"},
+            "sub_tasks": [{"id": "prep", "primitive": "prepare"}],
+        }
+    )
+    results: RunResults = OrderedDict()
+    with patch("digest.llm.client.litellm.completion") as comp:
+        out = render_narrative(spec, results)
+    assert comp.call_count == 0
+    assert out.executive == ""
+    assert out.sections == {}
+
+
+def test_render_narrative_section_failure_does_not_abort_run(tmp_path: Path) -> None:
+    """One bad section call is swallowed; other sections + exec still produced."""
+    spec, results = _real_results(tmp_path)
+
+    call_idx = {"n": 0}
+
+    def side_effect(*args: object, **kwargs: object) -> MagicMock:
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            raise RuntimeError("transient LLM failure")
+        return _fake_response("Recovered text.")
+
+    with patch("digest.llm.client.litellm.completion", side_effect=side_effect):
+        out = render_narrative(spec, results)
+    # First section failed → skipped; second + exec succeed.
+    assert len(out.sections) == 1
+    assert out.executive  # exec still ran
 
 
 def test_render_narrative_honors_custom_model(tmp_path: Path) -> None:
@@ -116,19 +209,5 @@ def test_render_narrative_honors_custom_model(tmp_path: Path) -> None:
     with patch("digest.llm.client.litellm.completion") as comp:
         comp.return_value = _fake_response("OK.")
         render_narrative(spec, results, model="gpt-4o-mini")
-    assert comp.call_args.kwargs["model"] == "gpt-4o-mini"
-
-
-def test_render_narrative_empty_results_still_runs() -> None:
-    spec = ProfileSpec.model_validate(
-        {
-            "name": "empty",
-            "data_source": {"type": "csv", "path": "/tmp/none.csv"},
-            "sub_tasks": [{"id": "stats", "primitive": "descriptive_stats"}],
-        }
-    )
-    results: RunResults = OrderedDict()
-    with patch("digest.llm.client.litellm.completion") as comp:
-        comp.return_value = _fake_response("Nothing to report.")
-        out = render_narrative(spec, results)
-    assert out == "Nothing to report."
+    for call in comp.call_args_list:
+        assert call.kwargs["model"] == "gpt-4o-mini"
