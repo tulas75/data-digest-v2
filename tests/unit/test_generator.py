@@ -287,6 +287,48 @@ def test_synthesize_column_roles_handles_empty_profile() -> None:
     assert "(none in this dataset)" in text
 
 
+def test_synthesize_column_roles_flags_low_cardinality_uuid_column_as_id() -> None:
+    """Edge case: a column with only 2 unique values but those values are
+    UUIDs / opaque hashes is NOT a meaningful group_column. The shape of
+    the values overrides the cardinality heuristic so the LLM does not
+    pick it as a categorical group."""
+    profile = {
+        "n_rows": 600,
+        "n_columns": 2,
+        "columns": [
+            {
+                "name": "user_data_ref_id",
+                "dtype": "object",
+                "n_unique": 2,
+                "n_missing": 0,
+                "top_values": [
+                    {"value": "8ee53e82-89c7-436d-b3d1-856ce9128a61", "count": 500},
+                    {"value": "a4520fde-cb8a-4ee2-9120-7c84d2f10cdf", "count": 100},
+                ],
+            },
+            {
+                "name": "score",
+                "dtype": "int64",
+                "n_unique": 5,
+                "n_missing": 0,
+                "min": 1.0,
+                "max": 5.0,
+                "mean": 3.0,
+            },
+        ],
+    }
+    text = _synthesize_column_roles(profile)
+    # Should land in the ID-like bucket, not in categorical.
+    assert "user_data_ref_id" in text
+    # Crude position check: name should appear under 'ID-like' line.
+    id_line = next(line for line in text.splitlines() if "ID-like" in line)
+    cat_line = next(
+        line for line in text.splitlines() if "Low-cardinality categorical" in line
+    )
+    assert "user_data_ref_id" in id_line
+    assert "user_data_ref_id" not in cat_line
+
+
 # ---------- propose_profile ----------
 
 
@@ -381,7 +423,8 @@ def test_generate_profile_yaml_round_trips(tmp_path: Path) -> None:
 def _generated_with_int_coercion() -> str:
     """LLM output that asks for int coercion but forgets `errors: coerce`
     and `dropna_subset`. Without the safety net this crashes at run time
-    when the column has NaN."""
+    when the column has NaN. The target column (`score`) is real in the
+    `_csv_source` fixture so the coerce_dtypes filter keeps it."""
     return json.dumps(
         {
             "name": "g",
@@ -394,7 +437,7 @@ def _generated_with_int_coercion() -> str:
                     "params": {
                         "dropna": False,
                         "drop_columns": [],
-                        "coerce_dtypes": {"year_creation": "int64"},
+                        "coerce_dtypes": {"score": "int64"},
                     },
                 }
             ],
@@ -413,7 +456,7 @@ def test_propose_profile_hardens_prepare_against_nan_int_cast(tmp_path: Path) ->
     prep = next(t for t in spec.sub_tasks if t.id == "prep")
     assert prep.params["errors"] == "coerce"
     assert prep.params["dropna"] is True
-    assert prep.params["dropna_subset"] == ["year_creation"]
+    assert prep.params["dropna_subset"] == ["score"]
 
 
 def test_propose_profile_safety_net_overrides_explicit_dropna_false(
@@ -434,7 +477,7 @@ def test_propose_profile_safety_net_overrides_explicit_dropna_false(
                     "params": {
                         "dropna": False,
                         "drop_columns": [],
-                        "coerce_dtypes": {"a": "int64"},
+                        "coerce_dtypes": {"value": "int64"},
                         "errors": "raise",
                     },
                 }
@@ -460,6 +503,184 @@ def test_propose_profile_skips_safety_net_when_no_coercion(tmp_path: Path) -> No
     prep = next(t for t in spec.sub_tasks if t.id == "prep")
     # Original payload sets dropna=True but no coerce_dtypes; nothing to add.
     assert prep.params.get("errors") is None or prep.params.get("errors") == "raise"
+
+
+def _csv_with_text_categorical(tmp_path: Path) -> CsvSource:
+    """Survey-shaped CSV: q1 numeric, q2 numeric, region categorical (3
+    levels), recommend categorical text (4 levels of NPS-like values)."""
+    csv = tmp_path / "survey.csv"
+    rows = []
+    rec_levels = ["likely", "neutral", "unlikely", "very_unlikely"]
+    for i in range(40):
+        rows.append(
+            f"{(i % 5) + 1},{(i % 4) + 1},EU,{rec_levels[i % 4]}"
+        )
+    csv.write_text("q1,q2,region,recommend\n" + "\n".join(rows) + "\n")
+    return CsvSource(path=csv)
+
+
+def test_propose_profile_filters_categorical_from_coerce_dtypes(
+    tmp_path: Path,
+) -> None:
+    """LLM picks a categorical text column for coerce_dtypes int64. With
+    `errors: coerce` every value would NaN, then `dropna_subset` would
+    drop every row. The generator drops the bogus coerce entry instead."""
+    payload = json.dumps(
+        {
+            "name": "g",
+            "description": "d",
+            "sub_tasks": [
+                {
+                    "id": "prep",
+                    "primitive": "prepare",
+                    "depends_on": [],
+                    "params": {
+                        "dropna": True,
+                        "coerce_dtypes": {
+                            "q1": "int64",
+                            "q2": "int64",
+                            "recommend": "int64",  # text categorical -> drop
+                        },
+                        "dropna_subset": ["q1", "q2", "recommend"],
+                    },
+                }
+            ],
+        }
+    )
+    src = _csv_with_text_categorical(tmp_path)
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(payload)
+        spec = propose_profile(src)
+    prep = next(t for t in spec.sub_tasks if t.id == "prep")
+    assert "recommend" not in prep.params["coerce_dtypes"]
+    assert "q1" in prep.params["coerce_dtypes"]
+    assert "q2" in prep.params["coerce_dtypes"]
+    # dropna_subset is also trimmed so the cleaned frame retains rows even
+    # though `recommend` has text values.
+    assert "recommend" not in prep.params["dropna_subset"]
+
+
+def test_propose_profile_drops_compare_groups_with_text_value_column(
+    tmp_path: Path,
+) -> None:
+    """LLM picks a text/categorical column as `value_column` for
+    compare_groups - that column is not numeric so the test cannot run.
+    The generator drops the task entirely so the user sees a clean YAML
+    without the bogus comparison."""
+    payload = json.dumps(
+        {
+            "name": "g",
+            "description": "d",
+            "sub_tasks": [
+                {
+                    "id": "prep",
+                    "primitive": "prepare",
+                    "depends_on": [],
+                    "params": {"dropna": True},
+                },
+                {
+                    "id": "bad_compare",
+                    "primitive": "compare_groups",
+                    "depends_on": ["prep"],
+                    "params": {
+                        "value_column": "recommend",  # text - bad
+                        "group_column": "region",
+                        "test": "kruskal",
+                    },
+                },
+                {
+                    "id": "good_compare",
+                    "primitive": "compare_groups",
+                    "depends_on": ["prep"],
+                    "params": {
+                        "value_column": "q1",
+                        "group_column": "region",
+                        "test": "kruskal",
+                    },
+                },
+            ],
+        }
+    )
+    src = _csv_with_text_categorical(tmp_path)
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(payload)
+        spec = propose_profile(src)
+    task_ids = [t.id for t in spec.sub_tasks]
+    assert "bad_compare" not in task_ids
+    assert "good_compare" in task_ids
+
+
+def test_propose_profile_drops_compare_groups_with_id_like_group_column(
+    tmp_path: Path,
+) -> None:
+    """LLM picks an ID-like column (one unique value per row) as
+    `group_column`. With ~1 unique value per row, kruskal would crash on
+    degenerate input. The generator drops the task."""
+    csv = tmp_path / "events.csv"
+    rows = [f"u-{i:04d},{(i % 5) + 1},EU" for i in range(60)]
+    csv.write_text("user_id,score,region\n" + "\n".join(rows) + "\n")
+    src = CsvSource(path=csv)
+
+    payload = json.dumps(
+        {
+            "name": "g",
+            "description": "d",
+            "sub_tasks": [
+                {
+                    "id": "prep",
+                    "primitive": "prepare",
+                    "depends_on": [],
+                    "params": {"dropna": True},
+                },
+                {
+                    "id": "bad_compare",
+                    "primitive": "compare_groups",
+                    "depends_on": ["prep"],
+                    "params": {
+                        "value_column": "score",
+                        "group_column": "user_id",  # id-like - bad
+                        "test": "kruskal",
+                    },
+                },
+            ],
+        }
+    )
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(payload)
+        spec = propose_profile(src)
+    assert "bad_compare" not in [t.id for t in spec.sub_tasks]
+
+
+def test_detect_label_row_via_type_mismatch(tmp_path: Path) -> None:
+    """Heuristic should detect a label row when q-named columns hold
+    question-text strings in row 0 but ratings in row 1+, even when only
+    a few cells echo their column header."""
+    csv = tmp_path / "feedback.csv"
+    rows = [f"u-{i},{(i % 4) + 1},{(i % 4) + 1}" for i in range(60)]
+    csv.write_text(
+        "id,q4,q5\n"
+        "id,Quanto sei soddisfatto/a?,Adeguatezza materiali?\n"
+        + "\n".join(rows)
+        + "\n"
+    )
+    from digest.spec import CsvSourceSpec
+
+    src = CsvSource(path=csv)
+    payload = json.dumps(
+        {
+            "name": "g",
+            "description": "d",
+            "sub_tasks": [
+                {"id": "prep", "primitive": "prepare", "depends_on": [],
+                 "params": {"dropna": True}},
+            ],
+        }
+    )
+    with patch("digest.llm.client.litellm.completion") as comp:
+        comp.return_value = _fake_response(payload)
+        spec = propose_profile(src)
+    assert isinstance(spec.data_source, CsvSourceSpec)
+    assert spec.data_source.header_label_row == 0
 
 
 # ---------- label row detection ----------

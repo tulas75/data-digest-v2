@@ -91,16 +91,32 @@ class _GeneratedProfile(BaseModel):
 # ---------- label row detection ----------
 
 
+def _is_numeric_string(value: str) -> bool:
+    s = value.strip()
+    if not s:
+        return False
+    try:
+        float(s)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
 def _detect_label_row_index(df: pd.DataFrame) -> int | None:
-    """Heuristic: legacy survey CSVs sometimes carry a question-text label
-    row right after the column header (e.g. row 0 of feedback.csv has
-    `q4 = "Quanto sei soddisfatto/a..."`). Returns 0 when at least 30% of
-    the first row's non-null cells either repeat the column name verbatim
-    or contain it as a substring; otherwise None.
+    """Heuristic: legacy survey CSVs often ship a label/junk row right after
+    the column header (e.g. feedback.csv row 0 has ``q4`` = "Quanto sei
+    soddisfatto/a..."). Two combined signals; either >= 30% means yes:
+
+    1. **Header echo** - first-row cell repeats the column name verbatim or
+       contains it as a substring.
+    2. **Type mismatch** - first-row cell is a non-numeric string while the
+       rest of that column looks numeric. This catches q4..q14 columns
+       holding question text in row 0 but ratings in row 1+.
     """
-    if len(df) == 0:
+    if len(df) < 2:
         return None
     first = df.iloc[0]
+    rest = df.iloc[1:]
     matches = 0
     seen = 0
     for col in df.columns:
@@ -109,10 +125,21 @@ def _detect_label_row_index(df: pd.DataFrame) -> int | None:
             continue
         seen += 1
         col_lc = str(col).strip().lower()
-        v_lc = str(v).strip().lower()
-        if not col_lc or not v_lc:
+        v_str = str(v).strip()
+        v_lc = v_str.lower()
+        if col_lc and (col_lc == v_lc or col_lc in v_lc):
+            matches += 1
             continue
-        if col_lc == v_lc or col_lc in v_lc:
+        if _is_numeric_string(v_str):
+            continue
+        # Row 0 here is a non-numeric string; check whether row 1+ in
+        # the same column looks numeric. If so, row 0 is the odd one out
+        # and is almost certainly a label row.
+        rest_col = rest[col].dropna().astype(str).head(30)
+        if rest_col.empty:
+            continue
+        numeric_count = sum(_is_numeric_string(s) for s in rest_col)
+        if numeric_count >= 0.7 * len(rest_col):
             matches += 1
     if seen == 0:
         return None
@@ -242,6 +269,24 @@ def _avg_top_value_len(col: dict[str, Any]) -> float:
     return sum(lengths) / len(lengths)
 
 
+def _looks_uuid_like(col: dict[str, Any]) -> bool:
+    """Heuristic: top values look like UUIDs / opaque hashes (>=30 chars,
+    alphanumeric+dashes). Catches columns like ``user_data_ref_id`` whose
+    values are 36-char UUIDs even when only a handful of distinct values
+    appear (e.g. placeholder anonymous IDs)."""
+    top = col.get("top_values") or []
+    if not top:
+        return False
+    for item in top:
+        v = str(item.get("value") or "")
+        if len(v) < 30:
+            return False
+        compact = v.replace("-", "").replace("_", "")
+        if not compact.isalnum():
+            return False
+    return True
+
+
 def _classify_column(col: dict[str, Any], n_rows: int) -> str:
     """Return a role bucket: numeric / datetime / categorical / text / id_like / unknown."""
     dtype = str(col.get("dtype") or "")
@@ -251,6 +296,10 @@ def _classify_column(col: dict[str, Any], n_rows: int) -> str:
     if _is_numeric_dtype(dtype):
         return "numeric"
     if n_rows > 0 and n_unique / n_rows >= _ID_LIKE_UNIQUENESS:
+        return "id_like"
+    if _looks_uuid_like(col):
+        # Opaque ID values - not analytically meaningful as a group, even
+        # when only a few distinct values appear (placeholder users etc.).
         return "id_like"
     if n_unique <= _LOW_CARDINALITY_MAX:
         return "categorical"
@@ -295,6 +344,25 @@ def _synthesize_column_roles(profile: dict[str, Any]) -> str:
         f"{_line('Free-text (text_columns)', buckets['text'])}\n"
         f"{_line('ID-like / skip in primitives', buckets['id_like'])}"
     )
+
+
+def _role_sets(profile: dict[str, Any]) -> dict[str, set[str]]:
+    """Same classification as `_synthesize_column_roles` but returned as
+    plain sets per bucket so post-processors can ask "is X numeric?"
+    cheaply without re-running the heuristic."""
+    n_rows = int(profile.get("n_rows") or 0)
+    out: dict[str, set[str]] = {
+        "numeric": set(),
+        "categorical": set(),
+        "datetime": set(),
+        "text": set(),
+        "id_like": set(),
+        "unknown": set(),
+    }
+    for col in profile.get("columns") or []:
+        name = str(col.get("name"))
+        out[_classify_column(col, n_rows)].add(name)
+    return out
 
 
 # ---------- prompt building ----------
@@ -444,14 +512,6 @@ _NUMERIC_FEATURE_PARAMS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _numeric_columns(dataset_profile: dict[str, Any]) -> set[str]:
-    return {
-        c["name"]
-        for c in dataset_profile.get("columns", [])
-        if str(c.get("dtype", "")).startswith(("int", "float", "Int", "Float"))
-    }
-
-
 def _harden_numeric_features(
     sub_tasks: list[SubTaskSpec], numeric: set[str]
 ) -> list[SubTaskSpec]:
@@ -484,6 +544,159 @@ def _harden_numeric_features(
     return out
 
 
+def _column_has_numeric_values(col: dict[str, Any]) -> bool:
+    """True iff the column's actual values can plausibly be cast to a
+    numeric dtype: either the dtype is already numeric, or the top
+    sampled values from the profile are all numeric-coercible strings."""
+    dtype = str(col.get("dtype") or "")
+    if dtype.startswith(("int", "float", "Int", "Float")):
+        return True
+    top = col.get("top_values") or []
+    if not top:
+        return False
+    return all(_is_numeric_string(str(item.get("value") or "")) for item in top)
+
+
+def _harden_coerce_dtypes(
+    sub_tasks: list[SubTaskSpec], dataset_profile: dict[str, Any]
+) -> list[SubTaskSpec]:
+    """Drop entries from a `prepare` task's `coerce_dtypes` whose target
+    column cannot actually be cast to the requested type. The LLM
+    frequently asks to cast a categorical text column (e.g.
+    ``recommend = "likely"|"unlikely"``) to int64; with `errors: coerce`
+    every value becomes NaN and the row is then dropped by
+    `dropna_subset`, leaving the cleaned frame empty.
+
+    The check uses the actual sampled values from the dataset profile
+    so a "categorical" column whose values are numeric strings still
+    keeps its coercion entry.
+    """
+    by_name: dict[str, dict[str, Any]] = {
+        str(c.get("name")): c for c in dataset_profile.get("columns") or []
+    }
+    out: list[SubTaskSpec] = []
+    for task in sub_tasks:
+        if task.primitive != "prepare":
+            out.append(task)
+            continue
+        params = dict(task.params)
+        coerce = params.get("coerce_dtypes") or {}
+        if not isinstance(coerce, dict) or not coerce:
+            out.append(task)
+            continue
+        kept: dict[str, str] = {}
+        for col, dtype in coerce.items():
+            dtype_s = str(dtype)
+            wants_numeric = dtype_s.startswith(("int", "float", "Int", "Float"))
+            wants_datetime = dtype_s.startswith(("datetime", "M8"))
+            col_profile = by_name.get(col)
+            if col_profile is None:
+                # Column does not exist in the dataset - drop the entry.
+                continue
+            if not (wants_numeric or wants_datetime):
+                # Exotic dtype - leave the LLM's choice alone.
+                kept[col] = dtype
+                continue
+            if wants_numeric and not _column_has_numeric_values(col_profile):
+                continue
+            # datetime targets: keep when the column already has a datetime
+            # dtype or its top values look like ISO timestamps. The current
+            # heuristic is permissive (we trust pd.to_datetime's parser);
+            # a clearly-non-datetime column would be caught by prepare's
+            # own validation.
+            kept[col] = dtype
+        params["coerce_dtypes"] = kept
+        # Trim dropna_subset to the columns we actually coerce, otherwise
+        # a now-untouched text column whose every cell is non-null still
+        # triggers a row drop on a hypothetical NaN we never created.
+        subset = params.get("dropna_subset")
+        if isinstance(subset, list) and subset:
+            params["dropna_subset"] = [c for c in subset if c in kept]
+        out.append(
+            SubTaskSpec(
+                id=task.id,
+                primitive=task.primitive,
+                depends_on=list(task.depends_on),
+                params=params,
+            )
+        )
+    return out
+
+
+# Per-primitive: which params must be a single numeric column / a single
+# categorical (i.e. low-cardinality, not id-like, not free-text) column.
+# When the LLM picks a column outside the right bucket, the task is
+# dropped with a `_HARDENING_DROPS` marker the caller can surface to the
+# user. Dropping is the right move for compare_groups & friends - leaving
+# a wrong-shape task in a YAML the user is supposed to review only
+# guarantees a runtime crash they then have to debug.
+_NUMERIC_VALUE_PARAMS: dict[str, tuple[str, ...]] = {
+    "compare_groups": ("value_column",),
+    "pairwise_compare": ("value_column",),
+    "group_ranking": ("value_column",),
+    "trend_detection": ("value_column",),
+    "forecast_arima": ("value_column",),
+    "time_series_profile": ("value_column",),
+    "detect_outliers": ("column",),
+}
+
+_CATEGORICAL_GROUP_PARAMS: dict[str, tuple[str, ...]] = {
+    "compare_groups": ("group_column",),
+    "pairwise_compare": ("group_column",),
+    "group_ranking": ("group_column",),
+    "profile_groups": ("group_column",),
+    "trend_detection": ("group_by",),
+    "keyword_themes": ("group_by",),
+    "sentiment_classify": ("group_by",),
+}
+
+
+def _harden_role_columns(
+    sub_tasks: list[SubTaskSpec], roles: dict[str, set[str]]
+) -> tuple[list[SubTaskSpec], list[str]]:
+    """Drop tasks whose value_column / group_column reference a column in
+    the wrong role bucket (numeric column used as group, text used as
+    value, ID column used as group, ...). Returns the trimmed task list
+    and a list of human-readable drop reasons.
+
+    The LLM sometimes ignores the column-roles guide and picks
+    semantically wrong columns. Dropping the offending task at generation
+    time is loud-yet-safe: the user can see what was cut from the YAML
+    and add a corrected task by hand. The alternative (leave the bad
+    task in) just defers the crash to ``digest run`` time.
+    """
+    numeric = roles["numeric"]
+    categorical = roles["categorical"]
+    drops: list[str] = []
+    out: list[SubTaskSpec] = []
+    for task in sub_tasks:
+        bad_reason: str | None = None
+        for key in _NUMERIC_VALUE_PARAMS.get(task.primitive, ()):
+            col = task.params.get(key)
+            if isinstance(col, str) and col not in numeric:
+                bad_reason = (
+                    f"{task.primitive}.{key} = {col!r} but {col!r} is not a "
+                    "numeric column"
+                )
+                break
+        if bad_reason is None:
+            for key in _CATEGORICAL_GROUP_PARAMS.get(task.primitive, ()):
+                col = task.params.get(key)
+                if col is None:
+                    continue
+                if isinstance(col, str) and col not in categorical:
+                    bad_reason = (
+                        f"{task.primitive}.{key} = {col!r} but {col!r} is not "
+                        "a low-cardinality categorical column"
+                    )
+                    break
+        if bad_reason is not None:
+            drops.append(f"dropped {task.id!r}: {bad_reason}")
+            continue
+        out.append(task)
+    return out, drops
+
+
 # ---------- main API ----------
 
 
@@ -493,8 +706,13 @@ def _build_profile_spec(
     name: str | None,
     *,
     header_label_row: int | None = None,
-    numeric_columns: set[str] | None = None,
-) -> ProfileSpec:
+    dataset_profile: dict[str, Any] | None = None,
+) -> tuple[ProfileSpec, list[str]]:
+    """Build a `ProfileSpec` from the LLM output, applying the post-LLM
+    safety nets and returning a list of human-readable hardening notes
+    (e.g. "dropped 'compare_q16': value_column 'q16' is not numeric")
+    so the CLI can surface them to the user.
+    """
     raw = [
         SubTaskSpec(
             id=t.id,
@@ -504,10 +722,26 @@ def _build_profile_spec(
         )
         for t in generated.sub_tasks
     ]
+    notes: list[str] = []
     sub_tasks = _harden_prepare_params(raw)
-    if numeric_columns is not None:
-        sub_tasks = _harden_numeric_features(sub_tasks, numeric_columns)
-    return ProfileSpec(
+    if dataset_profile is not None:
+        roles = _role_sets(dataset_profile)
+        before_coerce = sub_tasks
+        sub_tasks = _harden_coerce_dtypes(sub_tasks, dataset_profile)
+        for before, after in zip(before_coerce, sub_tasks, strict=False):
+            if before.primitive == "prepare":
+                bc = before.params.get("coerce_dtypes") or {}
+                ac = after.params.get("coerce_dtypes") or {}
+                dropped = sorted(set(bc) - set(ac))
+                if dropped:
+                    notes.append(
+                        f"prepare.{before.id}: removed coerce_dtypes for "
+                        f"un-castable columns {dropped}"
+                    )
+        sub_tasks = _harden_numeric_features(sub_tasks, roles["numeric"])
+        sub_tasks, drop_reasons = _harden_role_columns(sub_tasks, roles)
+        notes.extend(drop_reasons)
+    spec = ProfileSpec(
         name=name or generated.name,
         description=generated.description,
         data_source=_source_to_spec(data_source, header_label_row=header_label_row),
@@ -515,6 +749,7 @@ def _build_profile_spec(
         sub_tasks=sub_tasks,
         narrative=NarrativeSpec(),
     )
+    return spec, notes
 
 
 def propose_profile(
@@ -553,18 +788,21 @@ def propose_profile(
     )
 
     try:
-        return _build_profile_spec(
+        spec, notes = _build_profile_spec(
             generated,
             data_source,
             name,
             header_label_row=label_row,
-            numeric_columns=_numeric_columns(dataset_profile),
+            dataset_profile=dataset_profile,
         )
     except ValidationError as e:
         raise GeneratorError(
             generated_payload=generated.model_dump_json(),
             validation_error=str(e),
         ) from e
+    for note in notes:
+        print(f"  ! {note}")
+    return spec
 
 
 def generate_profile_yaml(
